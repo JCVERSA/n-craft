@@ -186,6 +186,10 @@ export async function validateConfiguration({ envPath, examplePath }) {
 
   for (const entry of VARIABLES) {
     const configured = values.has(entry.key) && values.get(entry.key) !== '';
+    if (entry.key === 'NCRAFT_PORT' && values.has(entry.key) && (values.get(entry.key) ?? '').trim() === '') {
+      push(entry.key, 'ERROR', 'NCRAFT_PORT explicite ne peut pas être vide.');
+      continue;
+    }
     if (entry.required && !configured) {
       push(entry.key, 'ERROR', 'valeur requise manquante.');
       continue;
@@ -228,8 +232,9 @@ export async function validateConfiguration({ envPath, examplePath }) {
     }
   }
 
-  if (values.has('NCRAFT_PORT') && values.has('PORT') && values.get('NCRAFT_PORT') !== values.get('PORT')) {
-    push('NCRAFT_PORT', 'VALID', `prioritaire sur PORT (${values.get('PORT') || 'vide'}) ; le panneau écoute sur ${values.get('NCRAFT_PORT')}.`);
+  if (values.has('NCRAFT_PORT') && values.has('PORT') && values.get('NCRAFT_PORT') !== values.get('PORT') &&
+    !validateValue('NCRAFT_PORT', values.get('NCRAFT_PORT'))) {
+    push('NCRAFT_PORT', 'VALID', 'port dédié du panneau ; PORT générique est ignoré.');
   }
 
   for (const duplicate of document.duplicates()) {

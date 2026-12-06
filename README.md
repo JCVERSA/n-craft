@@ -164,33 +164,37 @@ Do not publish or share that output. `ncraft env set` preserves unrelated `.env`
 
 **Backups and recovery:** every write copies the previous file to `.env.backup-<UTC timestamp>` (mode `0600`, unique even within the same second) and replaces `.env` atomically via a temporary file plus rename. Comments, blank lines, unknown keys, `export` prefixes, quoting, and inline comments on untouched lines are preserved verbatim; duplicate definitions of a key collapse to one line only when that key is written. A symlinked `.env` is refused rather than followed. To roll back: `cp .env.backup-<timestamp> .env && chmod 600 .env`.
 
-**Restart requirements:** changes are saved immediately but never restart the panel automatically. The wizard records which keys need a restart and offers a confirmed **Restart panel** action; otherwise run `ncraft restart`. `NCRAFT_PORT` keeps its precedence over `PORT` (see below), and the manager never touches Railway's `ttyd` on port 8080.
+**Restart requirements:** changes are saved immediately but never restart the panel automatically. The wizard records which keys need a restart and offers a confirmed **Restart panel** action; otherwise run `ncraft restart`. `NCRAFT_PORT` is the dedicated dashboard port; generic `PORT` is ignored (see below). The manager never stops Railway's `ttyd` on port 8080.
 
 ## Network, HTTPS, and Tunnels
 
-The panel listens on `0.0.0.0:<port>`, resolved once and shared by `ncraft` (Bash) and the Node.js server:
+The panel listens on `0.0.0.0:<port>`. Both `ncraft` and the Node.js server use the same rules:
 
-1. `NCRAFT_PORT` when set;
-2. otherwise the system `PORT`;
-3. otherwise `PORT` from `.env`;
-4. otherwise `3000`.
+1. `NCRAFT_PORT` from the process environment, if present;
+2. otherwise `NCRAFT_PORT` from `.env`, if present;
+3. otherwise `3000`.
 
-Because `ncraft start` exports the resolved value as both `PORT` and `NCRAFT_PORT` before launching the server, `start`, `status`, `restart`, `stop`, and the `/api/health` probe always agree on the same port. In production, publish it behind TLS: interactive routes reject plain HTTP and session cookies are `Secure`. If a reverse proxy is used, set `PANEL_TRUST_PROXY` only for proxies you actually trust; set `PANEL_ORIGIN` if the exact public origin cannot be inferred. The frontend and API use the same origin.
+An explicitly empty, non-decimal, or out-of-range `NCRAFT_PORT` is an error, not permission to fall back. Values must be decimal integers in `1–65535`. **The generic `PORT` is never used for the dashboard and is not overwritten.** If you previously set only `PORT` to host the panel on a custom port, set that value as `NCRAFT_PORT` instead. `ncraft start` passes only the dedicated resolved port to the child and checks that the managed process owns the listening socket and that `/api/health` returns HTTP 200 with both `ok: true` and `panelTokenConfigured: true`.
+
+In production, publish the panel behind TLS: interactive routes reject plain HTTP and session cookies are `Secure`. If a reverse proxy is used, set `PANEL_TRUST_PROXY` only for proxies you actually trust; set `PANEL_ORIGIN` if the exact public origin cannot be inferred. The frontend and API use the same origin.
 
 <details>
-<summary><strong>Railway — dashboard on 3000 while the Web Terminal keeps 8080</strong></summary>
+<summary><strong>Railway — Auto Port Recovery and the Web Terminal</strong></summary>
 
-Railway injects `PORT=8080` into containers that run its Web Terminal (`ttyd`), which keeps that port for itself. Without `NCRAFT_PORT`, n-craft resolves the port from `PORT`, finds `8080` already answering with an HTTP 401, and refuses to start to avoid a duplicate instance.
+Railway may inject `PORT=8080` for its Web Terminal (`ttyd`), which can answer HTTP 401. Older n-craft versions used that generic variable for the dashboard and consequently refused to start on the occupied port. The current panel defaults to **3000**, regardless of `PORT`; leave Railway's variable and `ttyd` alone, and keep the dashboard's Cloudflare Tunnel pointing at `localhost:3000`.
 
-Give the dashboard its own port instead:
+On `ncraft start`, Auto Port Recovery is deliberately narrow:
 
-```bash
-NCRAFT_PORT=3000
-```
+1. It detects an absent `NCRAFT_PORT` and an occupied loopback TCP `PORT` different from 3000: this establishes that the old selection would conflict now, **not** that a previous startup actually failed or why. It only connects to the generic port to diagnose it; it never binds to or stops that service.
+2. It checks that 3000 is free and validates the existing configuration, token, build, dependencies, and whether `.env` can be edited safely. An explicit custom `NCRAFT_PORT`, even an invalid one, is never replaced.
+3. It makes **one** dashboard start attempt on 3000. Only after the actual managed process owns that port and the health JSON passes both checks does it create a private `.env.backup-<UTC timestamp>` (mode `0600`) and append `NCRAFT_PORT=3000`. This ordering avoids changing `.env` when the application itself fails. The existing file's bytes, owner, group, mode and inode are retained; multiline values and line endings are not rewritten.
+4. Later starts are idempotent. A missing `.env`, invalid unrelated configuration, absent build/dependencies, bad authentication or failed application health does not cause a configuration write. If 3000 is occupied, startup fails without taking over any service. The initial conflict and any recovery failure are both reported without printing secret values. If health succeeds but saving fails, the panel is left running; inspect `.env` and the private backup before deciding what to do.
 
-Put it in `.env` (or `ncraft env set NCRAFT_PORT 3000`, or the Railway service variables) and keep `Cloudflare Tunnel` pointing at `localhost:3000`. Leave Railway's injected `PORT=8080` untouched: `ttyd` keeps using it, and `NCRAFT_PORT` wins for the dashboard on every new shell session, so `ncraft start` no longer needs a manual `PORT=3000` prefix.
+To keep unrelated settings intact, managed starts defer the old Localtonet-to-Portwarp `.env` migration while using the same runtime provider it would choose. Explicit `ncraft setup`/`update` and direct server starts retain that migration.
 
-Diagnosing a conflict: `ncraft status` prints the resolved port, and `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:<port>/api/health` tells you who answers. A `401` with no n-craft PID means another service owns that port; pick a different `NCRAFT_PORT` rather than stopping that service. n-craft never kills a process it did not start.
+The safety checks require Linux `/proc`, a regular non-hardlinked UTF-8 `.env`, a writable directory, and unambiguous dotenv syntax. Automatic repair refuses symlinks, shared hardlinks, special set-ID mode bits and malformed/ambiguous files; configure those manually. With a nonempty `DOTENV_KEY`, automatic edits are disabled: the lifecycle manager uses dotenv's plaintext fallback when no vault exists, but refuses to manage an existing `.env.vault` because it cannot safely infer its effective port or data path. Availability is checked before launching, but another process can acquire 3000 in the meantime: in that case the start fails, no takeover is attempted, and no repair is saved. If the generic service cannot be confirmed on loopback, no repair is saved; the normal default is still 3000. Backup files contain your secrets and must remain private. An interrupted or partial filesystem write can require manual restoration from the backup.
+
+To configure explicitly instead, use `ncraft env set NCRAFT_PORT 3000` or the Railway service variables. For a different free port, set your chosen `NCRAFT_PORT` and update your reverse proxy/tunnel accordingly. `ncraft status` reports the selected port and only calls it healthy when the PID, listening socket and health JSON match; a bare HTTP 200 from another service is not proof. A stale lifecycle lock after a forced termination must be inspected and removed manually from `DATA_DIR/.panel-lifecycle.lock` before another start/stop.
 
 </details>
 

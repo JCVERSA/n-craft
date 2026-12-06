@@ -13,12 +13,22 @@ if [[ -n "${HOME:-}" && -d "$HOME/.local/bin" ]]; then PATH="$HOME/.local/bin:$P
 export PATH
 ENV_FILE="$APP_DIR/.env"
 ENV_HELPER="$APP_DIR/scripts/env-manager.mjs"
+PORT_HELPER="$APP_DIR/scripts/panel-port.mjs"
 UPDATE_BRANCH="${NCRAFT_BRANCH:-arena/d39673a7-n-craft}"
 PID_FILE=""
 LOG_FILE=""
+PANEL_DATA_DIR=""
 PANEL_PID=""
-PORT="${PORT:-}"
-DATA_DIR=""
+PANEL_PORT=""
+PANEL_PORT_SOURCE=""
+LEGACY_PORT=0
+PANEL_TOKEN_VALID=0
+PANEL_CONFIG_UNSAFE=0
+DEFERRED_PROVIDER="-"
+CONFIG_FINGERPRINT=""
+PID_BLOCKED=0
+PID_STALE=""
+LIFECYCLE_LOCK=""
 
 if [[ -t 1 ]]; then
   C_GREEN=$'\033[1;32m'; C_RED=$'\033[1;31m'; C_YELLOW=$'\033[1;33m'; C_CYAN=$'\033[1;36m'; C_RESET=$'\033[0m'
@@ -71,21 +81,29 @@ ensure_system_command() {
   ok "$binary installé et prêt."
 }
 
-raw_data_dir="${DATA_DIR:-$(read_env DATA_DIR)}"
-if [[ -z "$raw_data_dir" ]]; then raw_data_dir=data; fi
-if [[ "$raw_data_dir" = /* ]]; then DATA_DIR="$raw_data_dir"; else DATA_DIR="$APP_DIR/$raw_data_dir"; fi
-PID_FILE="$DATA_DIR/panel.pid"
-LOG_FILE="$DATA_DIR/panel.log"
-# Panel port resolution: NCRAFT_PORT > system PORT > .env PORT > 3000.
-# NCRAFT_PORT exists for hosts that inject PORT for another service (Railway
-# sets PORT=8080 for its Web Terminal ttyd). It is read from the shell first,
-# then from .env, and always wins over the generic PORT from either source.
-# server.ts (src/panelPort.ts) applies the identical precedence, and cmd_start
-# exports both variables set to the resolved value so Bash and Node.js can
-# never disagree. When NCRAFT_PORT is unset, behavior is unchanged.
-ncraft_port="${NCRAFT_PORT:-$(read_env NCRAFT_PORT)}"
-generic_port="${PORT:-$(read_env PORT)}"
-PORT="${ncraft_port:-${generic_port:-3000}}"
+# Resolve DATA_DIR exactly as the Node server does, without changing the
+# inherited DATA_DIR or the host's generic PORT.
+load_runtime_paths() {
+  [[ -f "$PORT_HELPER" ]] || { fail 'Vérifications du panneau absentes ; installation incomplète.'; return 1; }
+  local resolved
+  resolved="$(node "$PORT_HELPER" data-dir)" || { fail 'Impossible de déterminer DATA_DIR sans risque.'; return 1; }
+  [[ -n "$resolved" ]] || { fail 'DATA_DIR invalide.'; return 1; }
+  PANEL_DATA_DIR="$resolved"
+  PID_FILE="$PANEL_DATA_DIR/panel.pid"
+  LOG_FILE="$PANEL_DATA_DIR/panel.log"
+}
+
+load_panel_config() {
+  [[ -f "$PORT_HELPER" ]] || { fail 'Vérifications du panneau absentes ; installation incomplète.'; return 1; }
+  local details
+  details="$(node "$PORT_HELPER" inspect)" || { fail 'Impossible de résoudre NCRAFT_PORT ; vérifie la configuration.'; return 1; }
+  IFS=' ' read -r PANEL_PORT PANEL_PORT_SOURCE LEGACY_PORT PANEL_TOKEN_VALID PANEL_CONFIG_UNSAFE DEFERRED_PROVIDER CONFIG_FINGERPRINT <<< "$details"
+  if [[ ! "$PANEL_PORT" =~ ^[0-9]+$ || ! "$LEGACY_PORT" =~ ^[0-9]+$ || ! "$PANEL_TOKEN_VALID" =~ ^[01]$ ||
+        ! "$PANEL_CONFIG_UNSAFE" =~ ^[01]$ || ! "$CONFIG_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]; then
+    fail 'Résultat de vérification de configuration invalide.'
+    return 1
+  fi
+}
 
 require_repo() {
   [[ -d "$APP_DIR/.git" ]] || { fail "Le gestionnaire doit être exécuté depuis un clone Git de n-craft ($APP_DIR)."; return 1; }
@@ -106,44 +124,83 @@ read_memory_limit_mb() {
   fi
 }
 
+# A PID is considered ours only when its executable, cwd and exact server
+# entry point match this checkout. Never signal a process on port evidence alone.
 panel_pid_is_running() {
-  local pid="$1" cwd="" cmd=""
-  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || return 1
-  kill -0 "$pid" 2>/dev/null || return 1
-  cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
-  [[ "$cwd" == "$APP_DIR" ]] || return 1
-  cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
-  [[ "$cmd" == *"build/server.js"* ]]
+  node "$PORT_HELPER" is-panel "$1" >/dev/null 2>&1
+}
+
+pid_is_zombie() {
+  grep -qE '^State:[[:space:]]+Z' "/proc/$1/status" 2>/dev/null
 }
 
 get_panel_pid() {
   local pid=""
+  PANEL_PID=""; PID_BLOCKED=0; PID_STALE=""
+  if [[ -L "$PID_FILE" || ( -e "$PID_FILE" && ! -f "$PID_FILE" ) ]]; then PID_BLOCKED=1; return 1; fi
   if [[ -f "$PID_FILE" ]]; then
     pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-    if panel_pid_is_running "$pid"; then
-      PANEL_PID="$pid"
-      return 0
-    fi
-    rm -f "$PID_FILE"
+    if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then PID_BLOCKED=1; return 1; fi
+    if panel_pid_is_running "$pid"; then PANEL_PID="$pid"; return 0; fi
+    # An inaccessible or unrelated live PID must never be removed or signalled.
+    if [[ -d "/proc/$pid" ]] && ! pid_is_zombie "$pid"; then PID_BLOCKED=1; return 1; fi
+    PID_STALE="$pid"
   fi
   return 1
 }
 
-http_code() {
-  local code=''
-  code="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 4 "http://127.0.0.1:${PORT}/api/health" 2>/dev/null || true)"
-  printf '%s\n' "${code:-000}"
+remove_stale_pid() {
+  [[ -n "$PID_STALE" ]] || return 0
+  if [[ -L "$PID_FILE" || ! -f "$PID_FILE" || "$(cat "$PID_FILE" 2>/dev/null || true)" != "$PID_STALE" ]] ||
+    { [[ -d "/proc/$PID_STALE" ]] && ! pid_is_zombie "$PID_STALE"; }; then
+    fail 'Le fichier PID a changé ; aucune action automatique.'
+    return 1
+  fi
+  rm -f -- "$PID_FILE" || { fail 'Impossible de retirer le fichier PID périmé.'; return 1; }
+  PID_STALE=""
 }
 
-wait_for_http() {
-  local seconds="$1" deadline code
+other_panel_exists() {
+  local found
+  found="$(node "$PORT_HELPER" find)" || { fail 'Impossible de vérifier les processus du panneau.'; return 2; }
+  [[ -n "$found" ]]
+}
+
+panel_healthy() {
+  node "$PORT_HELPER" health "$1" "$PANEL_PORT" >/dev/null 2>&1
+}
+
+wait_for_panel() {
+  local pid="$1" seconds="$2" deadline
   deadline=$((SECONDS + seconds))
   while (( SECONDS < deadline )); do
-    code="$(http_code)"
-    [[ "$code" == 200 ]] && return 0
+    if [[ ! -d "/proc/$pid" ]] || pid_is_zombie "$pid"; then return 2; fi
+    if panel_pid_is_running "$pid" && panel_healthy "$pid"; then return 0; fi
     sleep 1
   done
   return 1
+}
+
+release_lifecycle_lock() {
+  if [[ -n "$LIFECYCLE_LOCK" ]]; then
+    rmdir -- "$LIFECYCLE_LOCK" 2>/dev/null || warn 'Verrou de démarrage non retiré ; inspecte le répertoire de données.'
+    LIFECYCLE_LOCK=""
+  fi
+}
+
+with_lifecycle_lock() {
+  mkdir -p -- "$PANEL_DATA_DIR" || { fail 'Impossible de créer DATA_DIR.'; return 1; }
+  local lock="$PANEL_DATA_DIR/.panel-lifecycle.lock" result
+  if ! (umask 077; mkdir -- "$lock") 2>/dev/null; then
+    fail 'Une autre opération du panneau est en cours (ou le verrou existe encore) ; aucune action automatique.'
+    return 1
+  fi
+  LIFECYCLE_LOCK="$lock"
+  trap release_lifecycle_lock EXIT
+  "$@"; result=$?
+  release_lifecycle_lock
+  trap - EXIT
+  return "$result"
 }
 
 require_tty() {
@@ -266,58 +323,192 @@ cmd_setup() {
   fi
 }
 
-cmd_start() {
+prepare_start() {
   require_repo || return 1
   [[ -f "$APP_DIR/build/server.js" && -f "$APP_DIR/dist/index.html" ]] || { fail 'Build absent ; lance ncraft setup.'; return 1; }
+  [[ -d "$APP_DIR/node_modules" ]] || { fail 'Dépendances npm absentes ; lance ncraft setup.'; return 1; }
   [[ -f "$ENV_FILE" ]] || { fail '.env absent ; lance ncraft setup puis ncraft env.'; return 1; }
-  if [[ ! "$PORT" =~ ^[0-9]+$ ]] || (( ${#PORT} > 5 )) || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
-    fail "Port du panneau invalide : '$PORT' (NCRAFT_PORT/PORT doit être un entier entre 1 et 65535)."
+  load_runtime_paths || return 1
+  load_panel_config || return 1
+  (( PANEL_TOKEN_VALID == 1 )) || { fail 'PANEL_TOKEN absent ou trop court ; configure-le avec ncraft env.'; return 1; }
+}
+
+start_locked() {
+  local recovery=0 probe_result bind_result found_result old_umask pid_fd server_pid wait_result backup
+  local expected_config="$CONFIG_FINGERPRINT" expected_dir="$PANEL_DATA_DIR" failure_detail
+  load_runtime_paths || return 1
+  [[ "$PANEL_DATA_DIR" == "$expected_dir" ]] || { fail 'DATA_DIR a changé ; démarrage annulé sans modification.'; return 1; }
+  load_panel_config || return 1
+  if [[ "$CONFIG_FINGERPRINT" != "$expected_config" ]] || (( PANEL_TOKEN_VALID != 1 )); then
+    fail 'La configuration a changé ; démarrage annulé sans modification.'
     return 1
   fi
-  local token code
-  token="$(read_env PANEL_TOKEN)"
-  [[ ${#token} -ge 32 && "$token" != replace-with-a-long-random-token ]] || { fail 'PANEL_TOKEN absent ou trop court ; configure-le avec ncraft env.'; return 1; }
   if get_panel_pid; then
-    warn "Le panneau tourne déjà (PID $PANEL_PID)."
-    return 0
-  fi
-  code="$(http_code)"
-  if [[ "$code" != 000 ]]; then
-    fail "Un service répond déjà HTTP $code sur le port $PORT sans PID ncraft ; démarrage refusé pour éviter une instance concurrente."
+    if panel_healthy "$PANEL_PID"; then
+      ok "Le panneau est déjà actif et sain sur le port $PANEL_PORT (PID $PANEL_PID)."
+      return 0
+    fi
+    fail "Un panneau géré (PID $PANEL_PID) existe mais n’est pas sain sur le port $PANEL_PORT ; aucun processus n’a été arrêté."
     return 1
   fi
-  mkdir -p "$DATA_DIR"
-  local pid_probe="$PID_FILE.tmp-$$"
-  if ! (umask 077; : > "$pid_probe"); then fail "Impossible d’écrire dans $DATA_DIR."; return 1; fi
-  rm -f "$pid_probe"
-  step "Démarrage du panneau sur le port $PORT"
+  if (( PID_BLOCKED )); then
+    fail 'Le fichier PID désigne un processus non vérifié ou est invalide ; aucun processus n’a été arrêté.'
+    return 1
+  fi
+  other_panel_exists; found_result=$?
+  if (( found_result == 0 )); then fail 'Un panneau de ce clone existe sans PID géré ; démarrage concurrent refusé.'; return 1; fi
+  (( found_result == 1 )) || return 1
+
+  if (( LEGACY_PORT > 0 )); then
+    node "$PORT_HELPER" legacy >/dev/null 2>&1; probe_result=$?
+    if (( probe_result == 0 )); then
+      recovery=1
+      warn "Conflit de l’ancien choix détecté : PORT=$LEGACY_PORT est occupé, sans preuve d’un échec précédent. PORT et son service restent inchangés."
+    elif (( probe_result != 1 )); then
+      warn 'Contrôle du port historique indéterminé : aucune récupération automatique ne sera effectuée.'
+    fi
+  fi
+
+  node "$PORT_HELPER" bind "$PANEL_PORT" >/dev/null 2>&1; bind_result=$?
+  if (( bind_result != 0 )); then
+    if (( bind_result == 1 )); then
+      if (( recovery )); then
+        fail "Récupération impossible : le port $PANEL_PORT est occupé ; .env inchangé et aucun service arrêté."
+      else
+        fail "Le port $PANEL_PORT est occupé sans PID ncraft vérifié ; aucun service n’a été arrêté."
+      fi
+    else
+      fail "Impossible de vérifier la disponibilité du port $PANEL_PORT ; aucune modification de .env."
+    fi
+    return 1
+  fi
+
+  if (( recovery )); then
+    if (( PANEL_CONFIG_UNSAFE )); then
+      fail 'Récupération refusée : configuration invalide ou syntaxe .env ambiguë ; vérifie les paramètres. .env inchangé.'
+      return 1
+    fi
+    if ! printf '%s\n' "$CONFIG_FINGERPRINT" | node "$PORT_HELPER" preflight; then
+      fail 'Récupération refusée après le conflit historique ; vérifie la configuration, les dépendances et les permissions. .env inchangé.'
+      return 1
+    fi
+    info 'Une seule tentative de récupération sur 3000 ; sauvegarde et ajout seulement après une santé vérifiée.'
+  fi
+
+  # Do not override an explicit port or data path added while preflight ran.
+  load_runtime_paths || return 1
+  [[ "$PANEL_DATA_DIR" == "$expected_dir" ]] || { fail 'DATA_DIR a changé ; démarrage annulé.'; return 1; }
+  load_panel_config || return 1
+  [[ "$CONFIG_FINGERPRINT" == "$expected_config" ]] || { fail '.env a changé ; démarrage annulé.'; return 1; }
+  remove_stale_pid || return 1
+  if [[ -L "$LOG_FILE" || ( -e "$LOG_FILE" && ! -f "$LOG_FILE" ) ]]; then
+    fail 'Le fichier de log du panneau n’est pas un fichier régulier ; démarrage refusé.'
+    return 1
+  fi
+  old_umask="$(umask)"
+  umask 077
+  set -o noclobber
+  if ! { exec {pid_fd}>"$PID_FILE"; } 2>/dev/null; then
+    set +o noclobber; umask "$old_umask"
+    fail 'Impossible de créer le fichier PID sans écraser un fichier existant.'
+    return 1
+  fi
+  set +o noclobber
+  umask "$old_umask"
+  step "Démarrage du panneau sur le port $PANEL_PORT"
   (
     cd "$APP_DIR" || exit 1
-    # Export both variables set to the resolved port so server.ts
-    # (NCRAFT_PORT > PORT) listens on exactly the port checked here.
-    export PORT NCRAFT_PORT="$PORT" NODE_ENV=production
-    nohup node build/server.js >>"$LOG_FILE" 2>&1 </dev/null &
+    # PORT is inherited untouched; only the dedicated panel setting is passed.
+    export NCRAFT_PORT="$PANEL_PORT" NODE_ENV=production
+    # Do not let the separate legacy tunnel migration rewrite .env during a
+    # managed start; the effective provider is what that migration would choose.
+    if [[ "$DEFERRED_PROVIDER" != '-' ]]; then export TUNNEL_PROVIDER="$DEFERRED_PROVIDER"; fi
+    umask 077
+    nohup node build/server.js >>"$LOG_FILE" 2>&1 </dev/null {pid_fd}>&- &
     server_pid=$!
-    if ! printf '%s\n' "$server_pid" > "$PID_FILE"; then
-      kill -TERM "$server_pid" 2>/dev/null || true
-      wait "$server_pid" 2>/dev/null || true
+    if ! printf '%s\n' "$server_pid" >&"$pid_fd"; then
+      if panel_pid_is_running "$server_pid"; then kill -TERM "$server_pid" 2>/dev/null || true; fi
       exit 1
     fi
-  ) || { fail 'Impossible de créer le processus du panneau.'; return 1; }
+  )
+  local launch_result=$?
+  exec {pid_fd}>&-
+  if (( launch_result != 0 )); then
+    fail 'Impossible de créer le processus ou son fichier PID ; vérifie les logs en privé.'
+    return 1
+  fi
   PANEL_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
-  if wait_for_http 30; then
-    ok "Dashboard disponible sur le port $PORT (PID $PANEL_PID). Bedrock se lance depuis le dashboard."
+  [[ "$PANEL_PID" =~ ^[1-9][0-9]*$ ]] || { fail 'PID du panneau indisponible ; aucune nouvelle tentative.'; return 1; }
+  wait_for_panel "$PANEL_PID" 30; wait_result=$?
+  if (( wait_result != 0 )); then
+    if panel_pid_is_running "$PANEL_PID"; then
+      warn 'Le processus reste actif mais sa santé ou son identité ne sont pas vérifiées ; aucun arrêt forcé.'
+    elif [[ ! -d "/proc/$PANEL_PID" ]] || pid_is_zombie "$PANEL_PID"; then
+      PID_STALE="$PANEL_PID"
+      remove_stale_pid || true
+    fi
+    if (( wait_result == 2 )); then failure_detail='le processus s’est terminé avant une santé vérifiée';
+    else failure_detail='la santé ou l’identité ne sont pas vérifiées dans le délai'; fi
+    if (( recovery )); then
+      fail "La tentative unique de récupération a échoué après le conflit historique : $failure_detail ; .env inchangé. Consulte les logs en privé."
+    else
+      fail "Démarrage échoué : $failure_detail ; aucune nouvelle tentative. Consulte les logs en privé."
+    fi
+    return 1
+  fi
+
+  if (( recovery )); then
+    if ! backup="$(printf '%s\n' "$CONFIG_FINGERPRINT" | node "$PORT_HELPER" recover "$PANEL_PID")"; then
+      fail 'Le panneau a démarré mais la récupération après le conflit historique n’a pas pu être enregistrée ; il reste actif. Vérifie .env et les sauvegardes privées.'
+      return 1
+    fi
+    ok "Récupération du port enregistrée : NCRAFT_PORT=3000 (sauvegarde privée $backup)."
+  fi
+  ok "Dashboard disponible sur le port $PANEL_PORT (PID $PANEL_PID). Bedrock se lance depuis le dashboard."
+}
+
+cmd_start() {
+  prepare_start || return 1
+  with_lifecycle_lock start_locked
+}
+
+stop_locked() {
+  if ! get_panel_pid; then
+    if (( PID_BLOCKED )); then
+      fail 'Le fichier PID désigne un processus non vérifié ou est invalide ; aucun processus n’a été arrêté.'
+      return 1
+    fi
+    local found_result bind_result
+    other_panel_exists; found_result=$?
+    if (( found_result == 0 )); then fail 'Un panneau de ce clone existe sans PID géré ; aucun processus n’a été arrêté.'; return 1; fi
+    (( found_result == 1 )) || return 1
+    load_panel_config || return 1
+    node "$PORT_HELPER" bind "$PANEL_PORT" >/dev/null 2>&1; bind_result=$?
+    if (( bind_result == 1 )); then
+      fail "Le port $PANEL_PORT est occupé sans PID ncraft vérifié ; aucun processus n’a été arrêté."
+      return 1
+    elif (( bind_result != 0 )); then
+      fail 'Impossible de vérifier le port du panneau ; aucun processus n’a été arrêté.'
+      return 1
+    fi
+    remove_stale_pid || return 1
+    info 'Le panneau est déjà arrêté.'
     return 0
   fi
-  if [[ -n "$PANEL_PID" ]] && panel_pid_is_running "$PANEL_PID"; then
-    warn "Le processus est lancé mais health API ne répond pas HTTP 200 ; consulte ncraft logs. Il reste actif pour éviter un arrêt forcé pendant son initialisation."
-    return 1
-  else
-    rm -f "$PID_FILE"
-    fail 'Le panneau n’a pas démarré. Dernières lignes du log :' || true
-    tail -n 40 "$LOG_FILE" 2>/dev/null || true
+  local pid="$PANEL_PID" deadline=$((SECONDS + 35))
+  step "Arrêt gracieux du panneau et de ses processus enfants (PID $pid)"
+  if ! panel_pid_is_running "$pid" || ! kill -TERM "$pid" 2>/dev/null; then
+    fail 'Identité du panneau modifiée ou arrêt impossible ; aucun autre processus n’a été signalé.'
     return 1
   fi
+  while panel_pid_is_running "$pid" && (( SECONDS < deadline )); do sleep 1; done
+  if [[ -d "/proc/$pid" ]] && ! pid_is_zombie "$pid"; then
+    fail 'Le panneau ne s’est pas arrêté ou son identité a changé ; aucun arrêt forcé. Vérifie les logs en privé.'
+    return 1
+  fi
+  PID_STALE="$pid"
+  remove_stale_pid || return 1
+  ok 'Panneau arrêté ; le serveur Bedrock a reçu son arrêt gracieux.'
 }
 
 cmd_stop() {
@@ -326,46 +517,45 @@ cmd_stop() {
     fail 'Arrêt forcé refusé par sécurité pour éviter d’abandonner Bedrock ; inspecte les logs et le processus avant toute action manuelle.'
     return 1
   fi
-  if ! get_panel_pid; then
-    local code
-    code="$(http_code)"
-    if [[ "$code" != 000 ]]; then
-      fail "Un service répond HTTP $code, mais son PID n’est pas géré par ncraft ; aucun processus n’a été arrêté."
-      return 1
-    fi
-    info 'Le panneau est déjà arrêté.'
-    return 0
-  fi
-  local pid="$PANEL_PID" deadline=$((SECONDS + 35))
-  step "Arrêt gracieux du panneau et de ses processus enfants (PID $pid)"
-  kill -TERM "$pid" 2>/dev/null || true
-  while panel_pid_is_running "$pid" && (( SECONDS < deadline )); do sleep 1; done
-  if panel_pid_is_running "$pid"; then
-    fail 'Le panneau ne s’est pas arrêté en 35 s ; il reste actif pour éviter un arrêt forcé du monde. Vérifie ncraft logs et traite le processus manuellement.'
+  load_runtime_paths || return 1
+  with_lifecycle_lock stop_locked
+}
+
+restart_locked() {
+  if get_panel_pid; then
+    stop_locked || return 1
+  elif (( PID_BLOCKED )); then
+    fail 'PID non vérifié ; redémarrage refusé sans arrêter de processus.'
     return 1
   fi
-  rm -f "$PID_FILE"
-  ok 'Panneau arrêté ; le serveur Bedrock a reçu son arrêt gracieux.'
+  start_locked
 }
 
 cmd_restart() {
-  local was_running=0
-  get_panel_pid && was_running=1
-  if (( was_running )); then cmd_stop || return 1; fi
-  cmd_start
+  # Validate before stopping an otherwise healthy panel.
+  prepare_start || return 1
+  with_lifecycle_lock restart_locked
 }
 
 cmd_status() {
   require_repo || return 1
-  local memory_mb code
-  printf 'Port résolu : %s (NCRAFT_PORT > PORT système > PORT .env > 3000)\n' "$PORT"
+  load_runtime_paths || return 1
+  load_panel_config || return 1
+  local memory_mb bind_result
+  printf 'Port résolu : %s (source : %s ; NCRAFT_PORT explicite, sinon 3000 ; PORT ignoré)\n' "$PANEL_PORT" "$PANEL_PORT_SOURCE"
   if get_panel_pid; then
-    ok "Panel actif (PID $PANEL_PID, port $PORT)."
-    code="$(http_code)"
-    [[ "$code" == 200 ]] && ok "Health API répond HTTP $code." || warn "Processus actif mais health API répond HTTP $code."
+    if panel_healthy "$PANEL_PID"; then
+      ok "Panel actif (PID $PANEL_PID, port $PANEL_PORT) ; health API et identité vérifiées."
+    else
+      warn "Processus géré (PID $PANEL_PID), mais identité du port ou health API non vérifiée."
+    fi
+  elif (( PID_BLOCKED )); then
+    warn 'Fichier PID invalide ou processus non vérifié ; aucun processus ne sera arrêté automatiquement.'
   else
-    code="$(http_code)"
-    if [[ "$code" != 000 ]]; then warn "Un service répond HTTP $code mais son PID n’est pas géré par ncraft."; else warn 'Panel arrêté.'; fi
+    node "$PORT_HELPER" bind "$PANEL_PORT" >/dev/null 2>&1; bind_result=$?
+    if (( bind_result == 1 )); then warn "Port $PANEL_PORT occupé sans PID ncraft vérifié.";
+    elif (( bind_result != 0 )); then warn 'Disponibilité du port indéterminée.';
+    else warn 'Panel arrêté.'; fi
   fi
   memory_mb="$(read_memory_limit_mb || true)"
   if [[ -n "$memory_mb" ]]; then
@@ -374,20 +564,28 @@ cmd_status() {
   else
     warn 'Limite mémoire cgroup non détectée.'
   fi
-  [[ -f "$ENV_FILE" ]] && node "$ENV_HELPER" list | sed -n '1,12p' || warn '.env absent.'
+  # A line-based listing can mistake a multiline secret's continuation for a
+  # new value. Status should not print configuration values at all.
+  if [[ -f "$ENV_FILE" ]]; then
+    if (( PANEL_TOKEN_VALID )); then info 'PANEL_TOKEN configuré (valeur masquée).';
+    else warn 'PANEL_TOKEN absent ou trop court.'; fi
+  else warn '.env absent.'; fi
   [[ -f "$LOG_FILE" ]] && printf 'Log : %s\n' "$LOG_FILE"
   return 0
 }
 
 cmd_logs() {
   require_repo || return 1
+  load_runtime_paths || return 1
   [[ -f "$LOG_FILE" ]] || { warn "Log absent : $LOG_FILE"; return 0; }
   tail -n 100 -F "$LOG_FILE"
 }
 
 cmd_doctor() {
   require_repo || return 1
-  local failed=0 node_version memory_mb token playit_daemon playit_cli localtonet_bin portwarp_bin tunnel_provider libcurl_found=0 candidate code
+  load_runtime_paths || return 1
+  load_panel_config || return 1
+  local failed=0 node_version memory_mb playit_daemon playit_cli localtonet_bin portwarp_bin tunnel_provider libcurl_found=0 candidate bind_result
   node_version="$(node -p 'process.versions.node' 2>/dev/null || true)"
   if node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit((a===20&&b>=19)||(a===22&&b>=12)||a>22?0:1)' 2>/dev/null; then ok "Node.js $node_version"; else warn "Node.js $node_version ; 20.19+ ou 22.12+ requis."; failed=1; fi
   command -v npm >/dev/null 2>&1 && ok "npm $(npm -v)" || { warn 'npm absent.'; failed=1; }
@@ -420,7 +618,7 @@ cmd_doctor() {
   fi
   [[ -f "$APP_DIR/build/server.js" ]] && ok 'Build serveur présent.' || { warn 'Build absent ; lance ncraft setup.'; failed=1; }
   [[ -f "$APP_DIR/dist/index.html" ]] && ok 'Build frontend présent.' || { warn 'Build frontend absent ; lance ncraft setup.'; failed=1; }
-  [[ -f "$ENV_FILE" ]] && { token="$(read_env PANEL_TOKEN)"; [[ ${#token} -ge 32 ]] && ok 'PANEL_TOKEN configuré.' || { warn 'PANEL_TOKEN absent/trop court.'; failed=1; }; } || { warn '.env absent.'; failed=1; }
+  [[ -f "$ENV_FILE" ]] && { (( PANEL_TOKEN_VALID )) && ok 'PANEL_TOKEN configuré.' || { warn 'PANEL_TOKEN absent/trop court.'; failed=1; }; } || { warn '.env absent.'; failed=1; }
   if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q 'libcurl\.so\.4'; then libcurl_found=1; fi
   for candidate in /lib/x86_64-linux-gnu/libcurl.so.4 /usr/lib/x86_64-linux-gnu/libcurl.so.4 /usr/local/lib/libcurl.so.4; do
     [[ -e "$candidate" ]] && libcurl_found=1
@@ -429,17 +627,23 @@ cmd_doctor() {
   memory_mb="$(read_memory_limit_mb || true)"
   if [[ -n "$memory_mb" ]]; then printf 'Mémoire cgroup : %s Mio\n' "$memory_mb"; (( memory_mb < 4096 )) && warn 'Sous 4 Gio : avertissement seulement ; risque d’OOM.'; else warn 'Limite cgroup inconnue.'; fi
   if get_panel_pid; then
-    ok "Panel actif (PID $PANEL_PID)."
+    if panel_healthy "$PANEL_PID"; then ok "Panel actif et sain (PID $PANEL_PID)."; else warn 'PID du panneau présent mais santé non vérifiée.'; fi
+  elif (( PID_BLOCKED )); then
+    warn 'Fichier PID invalide ou processus non vérifié.'
   else
-    code="$(http_code)"
-    if [[ "$code" != 000 ]]; then warn "Service HTTP présent mais PID non géré par ncraft (HTTP $code)."; else info 'Panel actuellement arrêté.'; fi
+    node "$PORT_HELPER" bind "$PANEL_PORT" >/dev/null 2>&1; bind_result=$?
+    if (( bind_result == 1 )); then warn 'Port occupé par un service sans PID ncraft vérifié.';
+    elif (( bind_result != 0 )); then warn 'Disponibilité du port indéterminée.';
+    else info 'Panel actuellement arrêté.'; fi
   fi
   (( failed == 0 ))
 }
 
 cmd_update() {
   require_repo || return 1
-  local dirty was_running=0 old_rev new_rev code
+  load_runtime_paths || return 1
+  load_panel_config || return 1
+  local dirty was_running=0 old_rev new_rev bind_result
   dirty="$(git -C "$APP_DIR" status --porcelain --untracked-files=normal)"
   [[ -z "$dirty" ]] || { fail 'Modifications locales détectées ; update annulé sans toucher aux fichiers.'; return 1; }
   ensure_system_command dpkg-deb dpkg 'dpkg-deb est requis pour extraire, dans DATA_DIR uniquement, le paquet OpenSSL local vérifié.' || return 1
@@ -448,9 +652,10 @@ cmd_update() {
   if (( was_running )); then
     cmd_stop || return 1
   else
-    code="$(http_code)"
-    if [[ "$code" != 000 ]]; then
-      fail "Un service répond HTTP $code sans PID ncraft ; update refusé tant qu’il tourne."
+    if (( PID_BLOCKED )); then fail 'Fichier PID non vérifié ; update refusé.'; return 1; fi
+    node "$PORT_HELPER" bind "$PANEL_PORT" >/dev/null 2>&1; bind_result=$?
+    if (( bind_result != 0 )); then
+      fail 'Port occupé ou indisponible à vérifier sans PID ncraft ; update refusé.'
       return 1
     fi
   fi

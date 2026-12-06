@@ -25,15 +25,15 @@ server.ts (Express 4 + ws WebSocket server on /api/server/console)
   └── Pixel Studio AI     src/pixelStudio/aiService.ts
 ```
 
-### Dashboard Port Resolution
+### Dashboard port resolution and recovery
 
-`manage.sh` and `server.ts` share one precedence, implemented by `resolvePanelPort()` in `src/panelPort.ts` and mirrored in Bash:
+`src/panelPort.mjs` is the shared resolver, re-exported by `src/panelPort.ts` for `server.ts` and used by `scripts/panel-port.mjs` for `manage.sh`. Process `NCRAFT_PORT` wins over `.env` `NCRAFT_PORT`, otherwise the default is `3000`; explicit empty or invalid values fail. Generic system/file `PORT` is ignored by the panel and is never overwritten or exported with a replacement value. The manager passes only `NCRAFT_PORT` to its server child. A deployment that formerly relied on a custom `PORT` must explicitly set `NCRAFT_PORT`.
 
-`NCRAFT_PORT` → system `PORT` → `.env` `PORT` → `3000`, validated to `1–65535`.
+The narrow recovery path recognizes a would-be legacy startup conflict only when the dedicated setting is absent, a valid generic port differs from 3000, and a loopback TCP connection confirms an existing listener. Occupancy alone does not prove a previous startup failed; the manager starts the corrected default directly rather than reproducing a failing legacy start. It never binds the generic port or signals its occupant. It checks 3000 with a temporary IPv4 bind, validates configuration and local dependencies, then makes one managed start attempt. A successful `/api/health` requires HTTP 200, JSON `ok === true` and `panelTokenConfigured === true`, and `/proc` evidence that the expected Node entry point owns the socket before and after the request. Status and repeated starts use the same identity-aware health check; unverified PID files and unrelated listeners are not signalled. A lifecycle lock serializes managed starts/stops.
 
-`cmd_start` resolves the port once, exports it as both `PORT` and `NCRAFT_PORT` to `build/server.js`, and every `http_code` probe (`start`, `status`, `restart`, `stop`, `doctor`, `update`) reads that same value, so Bash and Node.js can never disagree. Leaving `NCRAFT_PORT` unset keeps the historical behavior, including honoring a deliberately configured system `PORT`.
+Only after successful health does the helper recheck the original configuration fingerprint and legacy conflict, create and sync a unique mode-0600 backup, then append `NCRAFT_PORT=3000` to the original inode. `src/envFile.mjs` mirrors the locked dotenv parser so multiline strings and colon/export syntax are not confused with standalone assignments; it verifies that all existing parsed values remain unchanged. The append retains existing bytes, owner, group, mode and inode rather than replacing `.env` and losing its ACL; symlinks, hardlinks, non-UTF-8, set-ID bits, unsafe/ambiguous syntax and concurrent edits are refused. A partial write is rolled back only when a stable snapshot exactly matches the old bytes plus a prefix of the append; otherwise the private backup may need to be restored. Fingerprint checks detect intervening edits but cannot make an in-place append atomic against non-cooperating writers. Like any pre-bind check, availability is subject to a race; an `EADDRINUSE` startup failure never takes over the new listener or writes a repair.
 
-A port owned by a service without an n-craft PID is never probed as healthy and never stopped: startup is refused with a `401`/`HTTP <code>` message instead of killing the occupant. On Railway, `PORT=8080` belongs to the Web Terminal (`ttyd`), so the dashboard uses `NCRAFT_PORT=3000` and the Cloudflare Tunnel keeps targeting `localhost:3000`.
+Missing builds/dependencies/tokens, unrelated invalid configuration, or application/network/tunnel failures do not by themselves trigger port recovery. If a confirmed conflict and a subsequent failure coexist, both are reported and no secret is printed. A healthy panel is left running if persistence fails. To avoid the existing Localtonet-default migration rewriting unrelated `.env` content during recovery or a later managed restart, managed starts defer that migration while passing the provider it would have selected. Explicit setup/update and direct server starts retain the existing migration behavior. A nonempty `DOTENV_KEY` disables automatic edits; when a vault exists, its effective configuration and inaccessible `/proc` state cannot be managed safely by this helper and require manual intervention. When no vault exists, normal managed starts follow dotenv's plaintext fallback without editing it.
 
 ---
 
@@ -95,7 +95,7 @@ A port owned by a service without an n-craft PID is never probed as healthy and 
 4. **Nothing unrelated is touched.** Comments, blank lines, unknown keys, `export` prefixes, quoting, and inline comments survive; only the targeted key's line is rewritten, and duplicates of that key collapse to one.
 5. **Defaults are additive.** `import` adds only missing, non-blank template entries (including keys shipped commented out, such as `# NCRAFT_PORT=3000`) and never overwrites an existing value.
 6. **Validation is local and honest.** No network call is made; a present API key is reported *present, not verified with the provider*. Blocking errors are limited to what the server enforces (missing `PANEL_TOKEN`, invalid port/URL/boolean/number, unknown tunnel provider, unsafe `PANEL_TRUST_PROXY`, unknown timezone); provider gaps are warnings.
-7. **No automatic restarts.** The wizard records restart-needed keys and offers a confirmed restart; the port precedence (`NCRAFT_PORT` → `PORT` → 3000) and Railway's `ttyd` on 8080 are untouched.
+7. **No automatic restarts.** The wizard records restart-needed keys and offers a confirmed restart; the dedicated dashboard port is `NCRAFT_PORT` or 3000, independently of Railway's `ttyd`/generic `PORT`.
 
 ---
 

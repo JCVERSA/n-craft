@@ -36,6 +36,10 @@ import { parseProxyTrust, requireHttpsInProduction } from './src/security.ts';
 const externallyConfiguredTunnelProvider = process.env.TUNNEL_PROVIDER?.trim();
 dotenv.config();
 const projectDirectory = process.cwd();
+// dotenv preserves explicit process variables. The dashboard never consumes
+// the host's generic PORT, which may belong to Railway's Web Terminal.
+// Resolve before any startup migration can write .env.
+const port = resolvePanelPort();
 if (!externallyConfiguredTunnelProvider && process.env.TUNNEL_PROVIDER?.trim().toLowerCase() === 'localtonet') {
   // One-time migration of the old default only. A later explicit Localtonet
   // choice is preserved by the migration marker in .env.
@@ -56,11 +60,6 @@ const serverDirectory = path.resolve(projectDirectory, process.env.BEDROCK_SERVE
 const playitCommand = process.env.PLAYIT_BIN?.trim() || 'playitd';
 const portwarpCommand = process.env.PORTWARP_BIN?.trim() || 'pwrp';
 const tunnelProvider = resolveTunnelProvider();
-// NCRAFT_PORT wins over the generic PORT so hosts that inject PORT for
-// another service (e.g. Railway's ttyd on 8080) cannot steal the panel port.
-// dotenv has already merged .env into process.env without overriding the
-// shell, so this matches manage.sh exactly. See src/panelPort.ts.
-const port = resolvePanelPort();
 
 await mkdir(dataDirectory, { recursive: true });
 const state = new StateStore(dataDirectory);

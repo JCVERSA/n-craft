@@ -584,6 +584,7 @@ test('validation rules match the values the server actually accepts', () => {
   assert.equal(validateValue('NCRAFT_PORT', '0')?.level, 'error');
   assert.equal(validateValue('NCRAFT_PORT', '70000')?.level, 'error');
   assert.equal(validateValue('NCRAFT_PORT', 'abc')?.level, 'error');
+  assert.equal(validateValue('NCRAFT_PORT', '')?.level, 'error');
   assert.equal(validateValue('PORT', '8080'), null);
 
   assert.equal(validateValue('BDS_RESTART_ENABLED', 'true'), null);
@@ -753,24 +754,34 @@ test('help lists every supported subcommand', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 11. NCRAFT_PORT behaviour is untouched by this work
+// 11. Dedicated dashboard port behaviour
 // ---------------------------------------------------------------------------
 
-test('NCRAFT_PORT keeps precedence over PORT in the schema and validation', async (t) => {
+test('schema and validation describe PORT as ignored by the dashboard', async (t) => {
   const root = await createFixture();
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(path.join(root, '.env'), `PANEL_TOKEN=${fakeToken}\nNCRAFT_PORT=3000\nPORT=8080\n`, { mode: 0o600 });
 
   const result = invoke(root, 'validate', '--json');
   const report = parseReport(result.stdout);
-  const note = report.results.find((entry) => entry.key === 'NCRAFT_PORT' && entry.message.includes('prioritaire'));
-  assert.ok(note, 'validation must state that NCRAFT_PORT wins over PORT');
-  assert.match(note.message, /écoute sur 3000/);
+  const note = report.results.find((entry) => entry.key === 'NCRAFT_PORT' && entry.message.includes('PORT générique'));
+  assert.ok(note, 'validation must state that generic PORT is ignored');
+  assert.match(note.message, /ignoré/);
 
   // The manager must never rewrite PORT on its own.
   const content = await readFile(path.join(root, '.env'), 'utf8');
   assert.match(content, /^PORT=8080$/m);
   assert.match(content, /^NCRAFT_PORT=3000$/m);
+});
+
+test('validation rejects an explicitly blank NCRAFT_PORT rather than claiming a default', async (t) => {
+  const root = await createFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, '.env'), `PANEL_TOKEN=${fakeToken}\nNCRAFT_PORT=\n`, { mode: 0o600 });
+  const result = invoke(root, 'validate', '--json');
+  assert.notEqual(result.status, 0);
+  const report = parseReport(result.stdout);
+  assert.ok(report.results.some((entry) => entry.key === 'NCRAFT_PORT' && entry.level === 'ERROR'));
 });
 
 test('NCRAFT_PORT is editable from the interactive manager', async (t) => {
