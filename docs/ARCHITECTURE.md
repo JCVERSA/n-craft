@@ -25,6 +25,16 @@ server.ts (Express 4 + ws WebSocket server on /api/server/console)
   └── Pixel Studio AI     src/pixelStudio/aiService.ts
 ```
 
+### Dashboard Port Resolution
+
+`manage.sh` and `server.ts` share one precedence, implemented by `resolvePanelPort()` in `src/panelPort.ts` and mirrored in Bash:
+
+`NCRAFT_PORT` → system `PORT` → `.env` `PORT` → `3000`, validated to `1–65535`.
+
+`cmd_start` resolves the port once, exports it as both `PORT` and `NCRAFT_PORT` to `build/server.js`, and every `http_code` probe (`start`, `status`, `restart`, `stop`, `doctor`, `update`) reads that same value, so Bash and Node.js can never disagree. Leaving `NCRAFT_PORT` unset keeps the historical behavior, including honoring a deliberately configured system `PORT`.
+
+A port owned by a service without an n-craft PID is never probed as healthy and never stopped: startup is refused with a `401`/`HTTP <code>` message instead of killing the occupant. On Railway, `PORT=8080` belongs to the Web Terminal (`ttyd`), so the dashboard uses `NCRAFT_PORT=3000` and the Cloudflare Tunnel keeps targeting `localhost:3000`.
+
 ---
 
 ## 2. Frontend Module Structure

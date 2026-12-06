@@ -30,6 +30,7 @@ import { createServerRouter } from './src/routes/server.routes.ts';
 import { PixelStudioAIService } from './src/pixelStudio/aiService.ts';
 import { StateStore } from './src/state.ts';
 import { VersionCatalog } from './src/versionCatalog.ts';
+import { resolvePanelPort } from './src/panelPort.ts';
 import { parseProxyTrust, requireHttpsInProduction } from './src/security.ts';
 
 const externallyConfiguredTunnelProvider = process.env.TUNNEL_PROVIDER?.trim();
@@ -55,11 +56,11 @@ const serverDirectory = path.resolve(projectDirectory, process.env.BEDROCK_SERVE
 const playitCommand = process.env.PLAYIT_BIN?.trim() || 'playitd';
 const portwarpCommand = process.env.PORTWARP_BIN?.trim() || 'pwrp';
 const tunnelProvider = resolveTunnelProvider();
-const port = Number(process.env.PORT || 3000);
-
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('PORT doit être un entier entre 1 et 65535.');
-}
+// NCRAFT_PORT wins over the generic PORT so hosts that inject PORT for
+// another service (e.g. Railway's ttyd on 8080) cannot steal the panel port.
+// dotenv has already merged .env into process.env without overriding the
+// shell, so this matches manage.sh exactly. See src/panelPort.ts.
+const port = resolvePanelPort();
 
 await mkdir(dataDirectory, { recursive: true });
 const state = new StateStore(dataDirectory);

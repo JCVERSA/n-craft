@@ -146,7 +146,31 @@ Do not publish or share that output. `ncraft env set` preserves unrelated `.env`
 
 ## Network, HTTPS, and Tunnels
 
-The panel listens on `0.0.0.0:${PORT}` (`3000` by default). In production, publish it behind TLS: interactive routes reject plain HTTP and session cookies are `Secure`. If a reverse proxy is used, set `PANEL_TRUST_PROXY` only for proxies you actually trust; set `PANEL_ORIGIN` if the exact public origin cannot be inferred. The frontend and API use the same origin.
+The panel listens on `0.0.0.0:<port>`, resolved once and shared by `ncraft` (Bash) and the Node.js server:
+
+1. `NCRAFT_PORT` when set;
+2. otherwise the system `PORT`;
+3. otherwise `PORT` from `.env`;
+4. otherwise `3000`.
+
+Because `ncraft start` exports the resolved value as both `PORT` and `NCRAFT_PORT` before launching the server, `start`, `status`, `restart`, `stop`, and the `/api/health` probe always agree on the same port. In production, publish it behind TLS: interactive routes reject plain HTTP and session cookies are `Secure`. If a reverse proxy is used, set `PANEL_TRUST_PROXY` only for proxies you actually trust; set `PANEL_ORIGIN` if the exact public origin cannot be inferred. The frontend and API use the same origin.
+
+<details>
+<summary><strong>Railway — dashboard on 3000 while the Web Terminal keeps 8080</strong></summary>
+
+Railway injects `PORT=8080` into containers that run its Web Terminal (`ttyd`), which keeps that port for itself. Without `NCRAFT_PORT`, n-craft resolves the port from `PORT`, finds `8080` already answering with an HTTP 401, and refuses to start to avoid a duplicate instance.
+
+Give the dashboard its own port instead:
+
+```bash
+NCRAFT_PORT=3000
+```
+
+Put it in `.env` (or `ncraft env set NCRAFT_PORT 3000`, or the Railway service variables) and keep `Cloudflare Tunnel` pointing at `localhost:3000`. Leave Railway's injected `PORT=8080` untouched: `ttyd` keeps using it, and `NCRAFT_PORT` wins for the dashboard on every new shell session, so `ncraft start` no longer needs a manual `PORT=3000` prefix.
+
+Diagnosing a conflict: `ncraft status` prints the resolved port, and `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:<port>/api/health` tells you who answers. A `401` with no n-craft PID means another service owns that port; pick a different `NCRAFT_PORT` rather than stopping that service. n-craft never kills a process it did not start.
+
+</details>
 
 <details>
 <summary><strong>Portwarp — default provider</strong></summary>

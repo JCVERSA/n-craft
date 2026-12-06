@@ -76,8 +76,16 @@ if [[ -z "$raw_data_dir" ]]; then raw_data_dir=data; fi
 if [[ "$raw_data_dir" = /* ]]; then DATA_DIR="$raw_data_dir"; else DATA_DIR="$APP_DIR/$raw_data_dir"; fi
 PID_FILE="$DATA_DIR/panel.pid"
 LOG_FILE="$DATA_DIR/panel.log"
-raw_port="${PORT:-$(read_env PORT)}"
-if [[ -n "$raw_port" ]]; then PORT="$raw_port"; else PORT=3000; fi
+# Panel port resolution: NCRAFT_PORT > system PORT > .env PORT > 3000.
+# NCRAFT_PORT exists for hosts that inject PORT for another service (Railway
+# sets PORT=8080 for its Web Terminal ttyd). It is read from the shell first,
+# then from .env, and always wins over the generic PORT from either source.
+# server.ts (src/panelPort.ts) applies the identical precedence, and cmd_start
+# exports both variables set to the resolved value so Bash and Node.js can
+# never disagree. When NCRAFT_PORT is unset, behavior is unchanged.
+ncraft_port="${NCRAFT_PORT:-$(read_env NCRAFT_PORT)}"
+generic_port="${PORT:-$(read_env PORT)}"
+PORT="${ncraft_port:-${generic_port:-3000}}"
 
 require_repo() {
   [[ -d "$APP_DIR/.git" ]] || { fail "Le gestionnaire doit être exécuté depuis un clone Git de n-craft ($APP_DIR)."; return 1; }
@@ -148,15 +156,18 @@ cmd_env_menu() {
   node "$ENV_HELPER" init >/dev/null || return 1
   local choice key description value masked index
   local -a keys descriptions
-  keys=(PANEL_TOKEN GEMINI_API_KEY NVIDIA_NIM_API_KEY CHATBOT_GEMINI_MODEL CHATBOT_NIM_MODEL PIXEL_STUDIO_NIM_MODEL PIXEL_STUDIO_GEMINI_MODEL CHATBOT_DAILY_LIMIT PORT TUNNEL_PROVIDER PORTWARP_BIN PORTWARP_TUNNEL_NAME PORTWARP_POLL_INTERVAL_MS LOCALTONET_BIN LOCALTONET_AUTH_TOKEN LOCALTONET_API_KEY LOCALTONET_API_POLL_INTERVAL_MS LOCALTONET_API_TIMEOUT_MS PLAYIT_BIN PLAYIT_CLI_BIN PLAYIT_SECRET_PATH DATA_DIR BEDROCK_SERVER_DIR PANEL_ORIGIN PANEL_TRUST_PROXY BDS_START_TIMEOUT_MS BDS_STOP_TIMEOUT_MS BDS_RESTART_ENABLED BDS_RESTART_TIME BDS_RESTART_TIMEZONE BDS_RESTART_WARNING_MINUTES PLAYIT_START_TIMEOUT_MS PLAYIT_ADDRESS_TIMEOUT_MS BDS_MAX_ZIP_BYTES)
+  keys=(PANEL_TOKEN GEMINI_API_KEY NVIDIA_NIM_API_KEY CHATBOT_GEMINI_MODEL CHATBOT_NIM_MODEL PIXEL_STUDIO_NIM_MODEL PIXEL_STUDIO_GEMINI_MODEL CHATBOT_DAILY_LIMIT PORT NCRAFT_PORT TUNNEL_PROVIDER PORTWARP_BIN PORTWARP_TUNNEL_NAME PORTWARP_POLL_INTERVAL_MS LOCALTONET_BIN LOCALTONET_AUTH_TOKEN LOCALTONET_API_KEY LOCALTONET_API_POLL_INTERVAL_MS LOCALTONET_API_TIMEOUT_MS PLAYIT_BIN PLAYIT_CLI_BIN PLAYIT_SECRET_PATH DATA_DIR BEDROCK_SERVER_DIR PANEL_ORIGIN PANEL_TRUST_PROXY BDS_START_TIMEOUT_MS BDS_STOP_TIMEOUT_MS BDS_RESTART_ENABLED BDS_RESTART_TIME BDS_RESTART_TIMEZONE BDS_RESTART_WARNING_MINUTES PLAYIT_START_TIMEOUT_MS PLAYIT_ADDRESS_TIMEOUT_MS BDS_MAX_ZIP_BYTES)
   descriptions=(
     'Jeton privé du dashboard (au moins 32 caractères).'
     'Clé Gemini côté serveur (secret, saisie masquée).'
     'Clé NVIDIA NIM de secours (secret, saisie masquée).'
     'Identifiant du modèle Gemini conversationnel.'
     'Identifiant du modèle NVIDIA NIM de secours.'
+    'Identifiant du modèle NVIDIA NIM primaire pour Pixel Studio.'
+    'Identifiant du modèle Gemini de secours pour Pixel Studio.'
     'Nombre maximal de requêtes IA acceptées par jour UTC; 0 désactive les réponses.'
     'Port HTTP du panneau.'
+    'Port HTTP dédié du panneau (prioritaire sur PORT ; ex. Railway : 3000 face au PORT=8080 de ttyd).'
     'Fournisseur de tunnel : Portwarp par défaut, Localtonet ou Playit en option.'
     'CLI Portwarp officiel (pwrp), sans secret dans .env.'
     'Nom exact du tunnel Portwarp UDP existant.'
@@ -183,6 +194,10 @@ cmd_env_menu() {
     'Délai de détection de l’adresse Playit.'
     'Taille maximale du ZIP Bedrock en octets.'
   )
+  if (( ${#keys[@]} != ${#descriptions[@]} )); then
+    fail "Menu env incohérent : ${#keys[@]} clés pour ${#descriptions[@]} descriptions."
+    return 1
+  fi
   while true; do
     printf '\n%sConfiguration .env — %s%s\n' "$C_CYAN" "$ENV_FILE" "$C_RESET"
     for i in "${!keys[@]}"; do
@@ -337,6 +352,10 @@ cmd_start() {
   require_repo || return 1
   [[ -f "$APP_DIR/build/server.js" && -f "$APP_DIR/dist/index.html" ]] || { fail 'Build absent ; lance ncraft setup.'; return 1; }
   [[ -f "$ENV_FILE" ]] || { fail '.env absent ; lance ncraft setup puis ncraft env.'; return 1; }
+  if [[ ! "$PORT" =~ ^[0-9]+$ ]] || (( ${#PORT} > 5 )) || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
+    fail "Port du panneau invalide : '$PORT' (NCRAFT_PORT/PORT doit être un entier entre 1 et 65535)."
+    return 1
+  fi
   local token code
   token="$(read_env PANEL_TOKEN)"
   [[ ${#token} -ge 32 && "$token" != replace-with-a-long-random-token ]] || { fail 'PANEL_TOKEN absent ou trop court ; configure-le avec ncraft env.'; return 1; }
@@ -356,7 +375,9 @@ cmd_start() {
   step "Démarrage du panneau sur le port $PORT"
   (
     cd "$APP_DIR" || exit 1
-    export PORT NODE_ENV=production
+    # Export both variables set to the resolved port so server.ts
+    # (NCRAFT_PORT > PORT) listens on exactly the port checked here.
+    export PORT NCRAFT_PORT="$PORT" NODE_ENV=production
     nohup node build/server.js >>"$LOG_FILE" 2>&1 </dev/null &
     server_pid=$!
     if ! printf '%s\n' "$server_pid" > "$PID_FILE"; then
@@ -419,6 +440,7 @@ cmd_restart() {
 cmd_status() {
   require_repo || return 1
   local memory_mb code
+  printf 'Port résolu : %s (NCRAFT_PORT > PORT système > PORT .env > 3000)\n' "$PORT"
   if get_panel_pid; then
     ok "Panel actif (PID $PANEL_PID, port $PORT)."
     code="$(http_code)"
