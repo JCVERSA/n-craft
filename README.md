@@ -126,12 +126,17 @@ The installer creates an `ncraft` link to `manage.sh`: `/usr/local/bin` for root
 | `ncraft logs` | Follows panel logs. |
 | `ncraft update` | Fast-forward-updates `arena/d39673a7-n-craft`, runs `npm ci --ignore-scripts`, and builds without deploying Bedrock. |
 | `ncraft doctor` | Checks Node, OpenPGP, system tools, selected tunnel, build, `.env`, `libcurl`, and memory. |
-| `ncraft env` | Opens the interactive `.env` menu; secrets are masked. |
-| `ncraft env list` | Lists configuration without revealing secrets. |
+| `ncraft env` | Opens the interactive configuration manager (categories, validation, backups); secrets are masked. |
+| `ncraft env list` | Lists every variable with its description, without revealing secrets. |
+| `ncraft env status` | One-line-per-variable summary: configured, missing, or custom. |
 | `ncraft env get KEY` | Reads a value; `--reveal` is required for a secret. |
-| `ncraft env set KEY VALUE` | Updates one value without replacing unrelated lines. |
+| `ncraft env set KEY VALUE` | Updates one value without replacing unrelated lines or comments. |
 | `ncraft env set PANEL_TOKEN` | Opens a masked prompt; the value is not placed in shell history. |
+| `ncraft env add KEY VALUE` | Adds a custom variable; refuses to silently overwrite an existing key. |
+| `ncraft env reset KEY` | Restores the documented default for a known variable. |
 | `ncraft env unset KEY` | Removes one key. |
+| `ncraft env validate [--json]` | Checks ports, URLs, booleans, ranges, and tunnel consistency; exits non-zero on blocking errors. |
+| `ncraft env import` | Adds only the documented defaults that are missing; never overwrites a value. |
 | `ncraft env edit` | Opens `.env` with `$EDITOR` or `vi`. |
 
 `ncraft start` starts only the dashboard. Start Bedrock with **Start** in the dashboard. Closing a browser tab does not stop the panel; stopping the container stops the panel and its children. Bedrock does not automatically start after a container restart: open the dashboard and start it yourself.
@@ -143,6 +148,23 @@ ncraft env get PANEL_TOKEN --reveal
 ```
 
 Do not publish or share that output. `ncraft env set` preserves unrelated `.env` values; remove an old `PLAYIT_SECRET_KEY` with `ncraft env unset PLAYIT_SECRET_KEY` if needed.
+
+### Interactive environment manager
+
+`ncraft env` with no argument opens a wizard on any real terminal. It reads a single metadata table (`scripts/env-schema.mjs`), so every value has exactly one category, description, default, and validation rule — the old parallel Bash arrays are gone, and with them the `descriptions[$i]: unbound variable` crash.
+
+- **Categories:** General, Dashboard & security, AI providers, Cloudflare & tunnels, Storage & data, Network & services, Advanced. Every supported variable is reachable, plus **View all variables**, **Add custom variable**, **Import missing defaults**, **Validate configuration**, **Open full editor**, and **Restart panel**.
+- **Variable browser:** shows the name, the value (or a fixed `(masqué)` placeholder for secrets), whether it is configured, the documented default, a description, and whether a restart is required.
+- **Per-variable actions:** edit, reveal a secret (explicit `o/N` confirmation), reset to the documented default, delete (explicit confirmation), and back.
+- **Secrets:** masked entry reads the terminal in raw mode with echo disabled, so the value never appears on screen, in scrollback, or in a log. Short values are fully hidden and long ones never show more than the historical `abc…yz` shape in `list`/`get`. An empty answer never deletes anything: removal is always a separate, confirmed action.
+- **Custom variables:** names must match `A-Z`, `0-9`, `_` (starting with a letter); an existing key asks before replacement, and any custom key is preserved and managed in later sessions.
+- **Non-TTY:** without a terminal the manager prints the supported subcommands and exits with code `2` instead of starting a broken menu.
+
+**Validation** distinguishes `VALIDE`, `AVERTISSEMENT`, `ERREUR`, and `OPTIONNEL` (not configured). A missing optional AI key is never blocking, and a present key is reported as *present, not verified with the provider* — Nebula Craft makes no network call during validation. Blocking scope is limited to what the server enforces: a missing `PANEL_TOKEN`, an out-of-range port, a malformed URL/boolean/number, an unknown tunnel provider, or an invalid `PANEL_TRUST_PROXY`/timezone value. Tunnel gaps (`LOCALTONET_AUTH_TOKEN` missing while `TUNNEL_PROVIDER=localtonet`) are warnings, not errors.
+
+**Backups and recovery:** every write copies the previous file to `.env.backup-<UTC timestamp>` (mode `0600`, unique even within the same second) and replaces `.env` atomically via a temporary file plus rename. Comments, blank lines, unknown keys, `export` prefixes, quoting, and inline comments on untouched lines are preserved verbatim; duplicate definitions of a key collapse to one line only when that key is written. A symlinked `.env` is refused rather than followed. To roll back: `cp .env.backup-<timestamp> .env && chmod 600 .env`.
+
+**Restart requirements:** changes are saved immediately but never restart the panel automatically. The wizard records which keys need a restart and offers a confirmed **Restart panel** action; otherwise run `ncraft restart`. `NCRAFT_PORT` keeps its precedence over `PORT` (see below), and the manager never touches Railway's `ttyd` on port 8080.
 
 ## Network, HTTPS, and Tunnels
 

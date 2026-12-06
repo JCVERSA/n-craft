@@ -8,11 +8,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { resolvePanelPort } from '../src/panelPort.ts';
+import { KNOWN_KEYS } from '../scripts/env-schema.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manageSource = path.join(projectRoot, 'manage.sh');
 const serverSource = path.join(projectRoot, 'server.ts');
 const envManagerSource = path.join(projectRoot, 'scripts', 'env-manager.mjs');
+const envManagerModules = ['env-manager.mjs', 'env-schema.mjs', 'env-doc.mjs', 'env-format.mjs', 'env-service.mjs', 'env-wizard.mjs'];
 const exampleSource = path.join(projectRoot, '.env.example');
 const testToken = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -109,6 +111,55 @@ test('manage.sh resolves NCRAFT_PORT before PORT and exports it to the child', a
   assert.match(source, /export PORT NCRAFT_PORT="\$PORT" NODE_ENV=production/);
 });
 
+test('manage.sh env menu delegates to the schema-driven manager', async () => {
+  // Regression guard for `descriptions[$i]: unbound variable`: the menu no
+  // longer keeps parallel arrays in Bash, it renders from scripts/env-schema.mjs.
+  const source = await readFile(manageSource, 'utf8');
+  assert.doesNotMatch(source, /^\s*keys=\(/m, 'Bash keys array must not come back');
+  assert.doesNotMatch(source, /^\s*descriptions=\(/m, 'Bash descriptions array must not come back');
+  assert.match(source, /node "\$ENV_HELPER" menu/, 'cmd_env_menu must launch the JS manager');
+  for (const key of ['NCRAFT_PORT', 'PIXEL_STUDIO_NIM_MODEL', 'PIXEL_STUDIO_GEMINI_MODEL']) {
+    assert.ok(KNOWN_KEYS.includes(key), `${key} must stay available in the manager`);
+  }
+});
+
+test('every schema key still has one description record', async () => {
+  const schema = await readFile(path.join(projectRoot, 'scripts', 'env-schema.mjs'), 'utf8');
+  assert.doesNotMatch(schema, /\bknown\s*=\s*\[/, 'the duplicate flat key list must not come back');
+  for (const key of KNOWN_KEYS) {
+    assert.ok(schema.includes(`key: '${key}'`), `${key} must keep its metadata record`);
+  }
+});
+
+test('env-manager lists NCRAFT_PORT and .env.example documents it', async () => {
+  const example = await readFile(exampleSource, 'utf8');
+  assert.match(example, /^# NCRAFT_PORT=3000$/m);
+  assert.match(example, /Railway/);
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ncraft-env-list-'));
+  try {
+    await mkdir(path.join(root, 'scripts'));
+    for (const module of envManagerModules) {
+    await copyFile(path.join(projectRoot, 'scripts', module), path.join(root, 'scripts', module));
+  }
+    await copyFile(exampleSource, path.join(root, '.env.example'));
+    const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'env-manager.mjs'), 'list'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^NCRAFT_PORT=/m);
+    assert.match(result.stdout, /[Pp]rioritaire sur PORT/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Integration: manage.sh lifecycle with a fake panel + unmanaged HTTP 401
+// ---------------------------------------------------------------------------
+
 async function createManageFixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ncraft-manage-test-'));
   await mkdir(path.join(root, 'scripts'));
@@ -116,7 +167,9 @@ async function createManageFixture() {
   await mkdir(path.join(root, 'dist'));
   await mkdir(path.join(root, '.git'));
   await copyFile(manageSource, path.join(root, 'manage.sh'));
-  await copyFile(envManagerSource, path.join(root, 'scripts', 'env-manager.mjs'));
+  for (const module of envManagerModules) {
+    await copyFile(path.join(projectRoot, 'scripts', module), path.join(root, 'scripts', module));
+  }
   await copyFile(exampleSource, path.join(root, '.env.example'));
   await writeFile(path.join(root, 'package.json'), '{"name":"fixture","type":"module"}\n');
   await writeFile(path.join(root, 'dist', 'index.html'), '<!doctype html><title>fixture</title>\n');

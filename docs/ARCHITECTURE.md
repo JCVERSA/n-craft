@@ -72,7 +72,34 @@ A port owned by a service without an n-craft PID is never probed as healthy and 
 
 ---
 
-## 4. Storage & Safety Invariants
+## 4. Environment Manager
+
+`ncraft env` is a dependency-free manager shipped as plain ES modules in `scripts/`; it runs directly under Node with no build step.
+
+| Module | Responsibility |
+| --- | --- |
+| `env-schema.mjs` | Single metadata table: category, label, description, documented default, secret flag, required flag, restart requirement, and validation rule per variable. Exports `isSecretKey` (built-ins, plus a heuristic for custom keys), `validateValue`, and the category list. |
+| `env-doc.mjs` | Lossless `.env` document model. `parseQuote`/`encodeValue` handle quotes, escapes, inline comments, and `export` prefixes; writes collapse duplicate keys and preserve every untouched line. `backupEnv` + `atomicWriteEnv` implement backup-then-rename. |
+| `env-service.mjs` | Programmatic API (`inspect`, `setVariable`, `unsetVariable`, `importMissingDefaults`, `validateConfiguration`, `initEnvironment`). Both the CLI and the wizard use it, so tests exercise the same path users do. |
+| `env-format.mjs` | Pure renderers (main menu, category table, variable card, validation report), status classification, and masking. Colors are opt-in via `colorEnabled`, which requires a TTY without `NO_COLOR`/`TERM=dumb`. |
+| `env-wizard.mjs` | The interactive interface plus `readHiddenLine`, the raw-mode reader used for every masked prompt. |
+| `env-manager.mjs` | CLI dispatcher: `init`, `list`, `status`, `get`, `set`, `set-stdin`, `add`, `reset`, `unset`, `validate`, `import`, `paths`, `edit`, `menu`, `migrate-tunnel-provider-default`. |
+
+`schema → document → service → (CLI | wizard)` removes the parallel-array design that produced `descriptions[$i]: unbound variable`, and guarantees every supported variable has exactly one description and one validation rule.
+
+### Safety invariants
+
+1. **Secrets never render.** Listings and tables show a fixed `(masqué)` placeholder; only `get KEY --reveal` and the confirmed *Reveal* action print a value, and both are explicit. Secret values are refused as `argv` (`SECRET_KEYS` is derived from the schema) and only accepted through a masked prompt or `set-stdin`.
+2. **Masked input is raw-mode.** Canonical-mode terminal echo is produced by the TTY driver, not by Node, so masking requires disabling echo: `readHiddenLine` puts the terminal in raw mode, consumes keystrokes without writing them back, and restores the previous mode. This was verified through a real PTY.
+3. **Writes are atomic and reversible.** Every mutation copies the prior file to `.env.backup-<UTC>` (mode `0600`, collision-safe) before a temp-file-plus-rename replacement. A symlinked `.env` is refused. Rolling back is `cp .env.backup-<stamp> .env`.
+4. **Nothing unrelated is touched.** Comments, blank lines, unknown keys, `export` prefixes, quoting, and inline comments survive; only the targeted key's line is rewritten, and duplicates of that key collapse to one.
+5. **Defaults are additive.** `import` adds only missing, non-blank template entries (including keys shipped commented out, such as `# NCRAFT_PORT=3000`) and never overwrites an existing value.
+6. **Validation is local and honest.** No network call is made; a present API key is reported *present, not verified with the provider*. Blocking errors are limited to what the server enforces (missing `PANEL_TOKEN`, invalid port/URL/boolean/number, unknown tunnel provider, unsafe `PANEL_TRUST_PROXY`, unknown timezone); provider gaps are warnings.
+7. **No automatic restarts.** The wizard records restart-needed keys and offers a confirmed restart; the port precedence (`NCRAFT_PORT` → `PORT` → 3000) and Railway's `ttyd` on 8080 are untouched.
+
+---
+
+## 5. Storage & Safety Invariants
 
 1. **Non-destructive `BEDROCK_SERVER_DIR`**: `assertSafeServerDirectory` requires `path.basename(BEDROCK_SERVER_DIR) === 'server'`, forbids overlap with `DATA_DIR` or the repository root, and checks every ancestor against symlinks before mutating files.
 2. **Version-isolated worlds**: Each managed world in `data/worlds.json` is bound to an exact BDS version and a server-generated folder (`worlds/ncraft_<hex>`), preventing accidental cross-version LevelDB corruption.

@@ -8,12 +8,16 @@ import test from 'node:test';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const helperSource = path.join(projectRoot, 'scripts', 'env-manager.mjs');
+// The helper is split into focused modules; a fixture must ship them all.
+const helperModules = ['env-manager.mjs', 'env-schema.mjs', 'env-doc.mjs', 'env-format.mjs', 'env-service.mjs', 'env-wizard.mjs'];
 const exampleSource = path.join(projectRoot, '.env.example');
 
 async function createFixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ncraft-env-test-'));
   await mkdir(path.join(root, 'scripts'));
-  await copyFile(helperSource, path.join(root, 'scripts', 'env-manager.mjs'));
+  for (const module of helperModules) {
+    await copyFile(path.join(projectRoot, 'scripts', module), path.join(root, 'scripts', module));
+  }
   await copyFile(exampleSource, path.join(root, '.env.example'));
   return root;
 }

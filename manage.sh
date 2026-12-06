@@ -150,97 +150,13 @@ require_tty() {
   [[ -r /dev/tty && -w /dev/tty ]]
 }
 
+# The interactive .env manager lives in scripts/env-wizard.mjs: one central
+# metadata table (scripts/env-schema.mjs) instead of parallel Bash arrays, so a
+# key can no longer be rendered without its description.
 cmd_env_menu() {
   require_repo || return 1
-  require_tty || { fail 'Le menu env interactif exige un terminal. Utilise ncraft env set/list/get/unset/edit.'; return 1; }
-  node "$ENV_HELPER" init >/dev/null || return 1
-  local choice key description value masked index
-  local -a keys descriptions
-  keys=(PANEL_TOKEN GEMINI_API_KEY NVIDIA_NIM_API_KEY CHATBOT_GEMINI_MODEL CHATBOT_NIM_MODEL PIXEL_STUDIO_NIM_MODEL PIXEL_STUDIO_GEMINI_MODEL CHATBOT_DAILY_LIMIT PORT NCRAFT_PORT TUNNEL_PROVIDER PORTWARP_BIN PORTWARP_TUNNEL_NAME PORTWARP_POLL_INTERVAL_MS LOCALTONET_BIN LOCALTONET_AUTH_TOKEN LOCALTONET_API_KEY LOCALTONET_API_POLL_INTERVAL_MS LOCALTONET_API_TIMEOUT_MS PLAYIT_BIN PLAYIT_CLI_BIN PLAYIT_SECRET_PATH DATA_DIR BEDROCK_SERVER_DIR PANEL_ORIGIN PANEL_TRUST_PROXY BDS_START_TIMEOUT_MS BDS_STOP_TIMEOUT_MS BDS_RESTART_ENABLED BDS_RESTART_TIME BDS_RESTART_TIMEZONE BDS_RESTART_WARNING_MINUTES PLAYIT_START_TIMEOUT_MS PLAYIT_ADDRESS_TIMEOUT_MS BDS_MAX_ZIP_BYTES)
-  descriptions=(
-    'Jeton privé du dashboard (au moins 32 caractères).'
-    'Clé Gemini côté serveur (secret, saisie masquée).'
-    'Clé NVIDIA NIM de secours (secret, saisie masquée).'
-    'Identifiant du modèle Gemini conversationnel.'
-    'Identifiant du modèle NVIDIA NIM de secours.'
-    'Identifiant du modèle NVIDIA NIM primaire pour Pixel Studio.'
-    'Identifiant du modèle Gemini de secours pour Pixel Studio.'
-    'Nombre maximal de requêtes IA acceptées par jour UTC; 0 désactive les réponses.'
-    'Port HTTP du panneau.'
-    'Port HTTP dédié du panneau (prioritaire sur PORT ; ex. Railway : 3000 face au PORT=8080 de ttyd).'
-    'Fournisseur de tunnel : Portwarp par défaut, Localtonet ou Playit en option.'
-    'CLI Portwarp officiel (pwrp), sans secret dans .env.'
-    'Nom exact du tunnel Portwarp UDP existant.'
-    'Intervalle de vérification et reconnexion Portwarp.'
-    'Binaire du client Localtonet headless (optionnel).'
-    'AuthToken du client Localtonet (secret masqué).'
-    'Clé API Localtonet pour détecter l’adresse (secret masqué).'
-    'Intervalle de détection de l’adresse Localtonet.'
-    'Délai maximal des requêtes API Localtonet.'
-    'Binaire du daemon Playit Agent 1.x.'
-    'CLI Playit officiel utilisé pour le claim.'
-    'Chemin facultatif du fichier secret Playit, pas la clé.'
-    'Dossier persistant pour état et journaux du panneau.'
-    'Dossier Bedrock persistant ; Deploy conserve monde et configurations.'
-    'Origine HTTPS publique exacte, si nécessaire.'
-    'Proxies de confiance ; 0 par défaut.'
-    'Délai de démarrage Bedrock en millisecondes.'
-    'Délai d’arrêt Bedrock en millisecondes.'
-    'Active le redémarrage quotidien de Bedrock.'
-    'Heure locale du redémarrage quotidien.'
-    'Fuseau IANA du redémarrage quotidien.'
-    'Durée de l’avertissement en jeu avant redémarrage.'
-    'Délai IPC Playit en millisecondes.'
-    'Délai de détection de l’adresse Playit.'
-    'Taille maximale du ZIP Bedrock en octets.'
-  )
-  if (( ${#keys[@]} != ${#descriptions[@]} )); then
-    fail "Menu env incohérent : ${#keys[@]} clés pour ${#descriptions[@]} descriptions."
-    return 1
-  fi
-  while true; do
-    printf '\n%sConfiguration .env — %s%s\n' "$C_CYAN" "$ENV_FILE" "$C_RESET"
-    for i in "${!keys[@]}"; do
-      key="${keys[$i]}"
-      value="$(node "$ENV_HELPER" get "$key" 2>/dev/null || true)"
-      printf ' %2d) %-28s %s\n     %s\n' "$((i + 1))" "$key" "${value:-'(non défini)'}" "${descriptions[$i]}"
-    done
-    printf '  0) Terminer\n  e) Ouvrir le fichier .env dans l’éditeur\n\n'
-    printf 'Choix (0=quitter) : ' > /dev/tty
-    IFS= read -r choice < /dev/tty || return 1
-    [[ "$choice" == 0 ]] && break
-    if [[ "$choice" == e ]]; then
-      "${EDITOR:-vi}" "$ENV_FILE"
-      if [[ ! -L "$ENV_FILE" ]]; then chmod 600 "$ENV_FILE" 2>/dev/null || true; fi
-      continue
-    fi
-    if [[ ! "$choice" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > ${#keys[@]} )); then
-      warn 'Choix invalide.'
-      continue
-    fi
-    index=$((choice - 1))
-    key="${keys[$index]}"
-    description="${descriptions[$index]}"
-    printf '%s — valeur actuelle masquée si sensible. Entrée vide = conserver ; utilise `ncraft env unset %s` pour supprimer.%s\n' "$description" "$key" "$C_RESET"
-    if [[ "$key" == PANEL_TOKEN || "$key" == GEMINI_API_KEY || "$key" == NVIDIA_NIM_API_KEY || "$key" == LOCALTONET_AUTH_TOKEN || "$key" == LOCALTONET_API_KEY ]]; then
-      printf 'Nouvelle valeur (saisie masquée) : ' > /dev/tty
-      IFS= read -r -s value < /dev/tty || return 1
-      printf '\n' > /dev/tty
-    else
-      printf 'Nouvelle valeur : ' > /dev/tty
-      IFS= read -r value < /dev/tty || return 1
-    fi
-    [[ -z "$value" ]] && continue
-    if [[ "$key" == PANEL_TOKEN || "$key" == GEMINI_API_KEY || "$key" == NVIDIA_NIM_API_KEY || "$key" == LOCALTONET_AUTH_TOKEN || "$key" == LOCALTONET_API_KEY ]]; then
-      printf '%s' "$value" | node "$ENV_HELPER" set-stdin "$key" || { value=""; continue; }
-    else
-      node "$ENV_HELPER" set "$key" "$value" || continue
-    fi
-    value=""
-    chmod 600 "$ENV_FILE" 2>/dev/null || true
-    ok "$key mis à jour."
-  done
-  ok 'Configuration terminée ; redémarre le panneau si sa configuration a changé.'
+  require_tty || { fail 'Le menu env interactif exige un terminal. Utilise ncraft env list/get/set/add/reset/unset/validate.'; return 1; }
+  node "$ENV_HELPER" menu
 }
 
 cmd_env() {
@@ -249,8 +165,10 @@ cmd_env() {
   shift || true
   case "$sub" in
     menu) cmd_env_menu ;;
-    list|get|unset|help|--help|-h) node "$ENV_HELPER" "$sub" "$@" ;;
+    list|get|unset|help|--help|-h|validate|status|import|paths|add|reset|migrate-tunnel-provider-default)
+      node "$ENV_HELPER" "$sub" "$@" ;;
     set)
+      # Secrets are typed at a masked prompt; they never reach argv or history.
       if [[ "${1:-}" =~ ^(PANEL_TOKEN|GEMINI_API_KEY|NVIDIA_NIM_API_KEY|LOCALTONET_AUTH_TOKEN|LOCALTONET_API_KEY)$ ]]; then
         local secret_value secret_name="${1:-}"
         [[ $# -eq 1 ]] || { fail "Ne passe pas $secret_name en argument; saisis-le au prompt masqué."; return 1; }
@@ -258,7 +176,7 @@ cmd_env() {
         printf 'Nouvelle valeur pour %s (saisie masquée) : ' "$secret_name" > /dev/tty
         IFS= read -r -s secret_value < /dev/tty || return 1
         printf '\n' > /dev/tty
-        [[ -n "$secret_value" ]] || { warn 'Valeur vide : aucun changement.'; return 1; }
+        if [[ -z "$secret_value" ]]; then warn 'Valeur vide : aucun changement (une valeur vide ne supprime jamais une variable).'; return 1; fi
         printf '%s' "$secret_value" | node "$ENV_HELPER" set-stdin "$secret_name"
         secret_value=""
       else
@@ -573,13 +491,18 @@ Usage : ncraft <commande>
   logs                  Suit les logs du panneau
   update                Pull --ff-only + npm ci + build, sans toucher au monde Bedrock
   doctor                Vérifie runtime, OpenPGP, outils système, fichiers, tunnel, libcurl et mémoire
-  env                   Menu interactif de configuration .env
+  env                   Gestionnaire interactif .env (catégories, validation)
   env list              Liste .env en masquant les secrets
+  env status             Résumé court : définies, manquantes, personnalisées
   env get CLE [--reveal] Lit une valeur (secrets masqués par défaut)
   env set CLE VALEUR    Modifie une variable sans écraser les autres
   env set PANEL_TOKEN|GEMINI_API_KEY|NVIDIA_NIM_API_KEY|LOCALTONET_AUTH_TOKEN|LOCALTONET_API_KEY
                         Saisie masquée des secrets, sans les exposer dans l’historique
+  env add CLE VALEUR    Ajoute une variable personnalisée (jamais un écrasement silencieux)
+  env reset CLE         Rétablit la valeur par défaut documentée
   env unset CLE         Supprime une variable
+  env validate [--json] Vérifie la configuration (ports, URL, booléens, tunnels, IA)
+  env import            Ajoute les valeurs par défaut absentes sans rien écraser
   env edit              Ouvre le .env dans l’éditeur
 
 Le serveur Bedrock se démarre et s’arrête depuis le dashboard. Deploy recrée

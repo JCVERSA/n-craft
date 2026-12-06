@@ -160,6 +160,10 @@ fi
 [ -f "$INSTALL_DIR/package.json" ] || die 'Le clone ne contient pas package.json.'
 [ -f "$INSTALL_DIR/manage.sh" ] || die 'Le clone ne contient pas manage.sh.'
 chmod 755 "$INSTALL_DIR/manage.sh" "$INSTALL_DIR/scripts/install.sh" "$INSTALL_DIR/scripts/env-manager.mjs"
+# The environment manager is split into modules; all must be readable/executable.
+for env_module in env-schema.mjs env-doc.mjs env-format.mjs env-service.mjs env-wizard.mjs; do
+  [ -f "$INSTALL_DIR/scripts/$env_module" ] && chmod 755 "$INSTALL_DIR/scripts/$env_module"
+done
 mkdir -p "$BIN_DIR"
 
 if [ -e "$BIN_DIR/ncraft" ] && [ ! -L "$BIN_DIR/ncraft" ]; then

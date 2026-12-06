@@ -1,278 +1,276 @@
 #!/usr/bin/env node
-import { randomBytes } from 'node:crypto';
-import { chmod, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+/**
+ * `ncraft env` helper.
+ *
+ * Non-interactive subcommands keep their historical names, output shape, and
+ * exit codes so existing scripts and automation keep working:
+ *   init, list, get, set, set-stdin, unset, edit(handled in Bash),
+ *   migrate-tunnel-provider-default
+ *
+ * New, additive subcommands:
+ *   validate, status, add, reset, paths, backup-list
+ *
+ * Secrets are masked unless `--reveal` is passed explicitly to `get`.
+ */
+
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { KNOWN_KEYS, SECRET_KEYS, isSecretKey } from './env-schema.mjs';
+import { colorEnabled, createTheme, maskSecret, truncate } from './env-format.mjs';
+import * as service from './env-service.mjs';
+import { EnvWizard, createTerminalIO } from './env-wizard.mjs';
 
 const appDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const envPath = path.join(appDirectory, '.env');
-const examplePath = path.join(appDirectory, '.env.example');
-const known = [
-  ['PANEL_TOKEN', 'Jeton privé de connexion au dashboard.'],
-  ['GEMINI_API_KEY', 'Clé Gemini côté serveur (secret, saisie masquée).'],
-  ['NVIDIA_NIM_API_KEY', 'Clé NVIDIA NIM de secours côté serveur (secret, saisie masquée).'],
-  ['CHATBOT_GEMINI_MODEL', 'Identifiant du modèle Gemini conversationnel.'],
-  ['CHATBOT_NIM_MODEL', 'Identifiant du modèle NVIDIA NIM de secours du chatbot.'],
-  ['PIXEL_STUDIO_NIM_MODEL', 'Identifiant du modèle NVIDIA NIM primaire pour Pixel Studio.'],
-  ['PIXEL_STUDIO_GEMINI_MODEL', 'Identifiant du modèle Gemini de secours pour Pixel Studio.'],
-  ['CHATBOT_DAILY_LIMIT', 'Nombre maximal de requêtes IA acceptées par jour UTC.'],
-  ['PORT', 'Port HTTP du panneau dans le conteneur.'],
-  ['TUNNEL_PROVIDER', 'Fournisseur de tunnel : portwarp par défaut, ou localtonet/playit en option.'],
-  ['PORTWARP_BIN', 'Chemin ou nom du CLI officiel Portwarp (pwrp).'],
-  ['PORTWARP_TUNNEL_NAME', 'Nom exact du tunnel Portwarp UDP existant, créé manuellement dans son dashboard.'],
-  ['PORTWARP_POLL_INTERVAL_MS', 'Intervalle de vérification/reconnexion du tunnel Portwarp.'],
-  ['NCRAFT_TUNNEL_PROVIDER_MIGRATION', 'Marqueur interne de migration du défaut Localtonet vers Portwarp.'],
-  ['LOCALTONET_BIN', 'Chemin ou nom du client Localtonet headless (optionnel).'],
-  ['LOCALTONET_AUTH_TOKEN', 'AuthToken du client Localtonet (secret, masqué).'],
-  ['LOCALTONET_API_KEY', 'Clé API Localtonet pour détecter le tunnel (secret, masqué).'],
-  ['LOCALTONET_API_POLL_INTERVAL_MS', 'Intervalle de détection de l’adresse Localtonet.'],
-  ['LOCALTONET_API_TIMEOUT_MS', 'Délai maximal des requêtes API Localtonet.'],
-  ['PLAYIT_BIN', 'Chemin ou nom du daemon officiel playitd.'],
-  ['PLAYIT_CLI_BIN', 'Chemin ou nom du CLI officiel Playit (claim).'],
-  ['PLAYIT_SECRET_PATH', 'Chemin facultatif du fichier secret Playit ; jamais la clé elle-même.'],
-  ['DATA_DIR', 'Dossier persistant pour l’état, les logs et les données du panneau.'],
-  ['BEDROCK_SERVER_DIR', 'Dossier persistant Bedrock ; Deploy le met à jour sans effacer les données.'],
-  ['PANEL_ORIGIN', 'Origine HTTPS publique exacte si elle ne peut pas être déduite.'],
-  ['PANEL_TRUST_PROXY', 'Nombre de proxies de confiance ou liste d’IP/CIDR.'],
-  ['BDS_START_TIMEOUT_MS', 'Délai maximal de démarrage Bedrock en millisecondes.'],
-  ['BDS_STOP_TIMEOUT_MS', 'Délai maximal d’arrêt Bedrock en millisecondes.'],
-  ['BDS_RESTART_ENABLED', 'Active le redémarrage quotidien planifié de Bedrock.'],
-  ['BDS_RESTART_TIME', 'Heure locale du redémarrage quotidien (HH:MM).'],
-  ['BDS_RESTART_TIMEZONE', 'Fuseau IANA du redémarrage quotidien (Africa/Douala par défaut).'],
-  ['BDS_RESTART_WARNING_MINUTES', 'Durée du compte à rebours annoncé en jeu avant redémarrage.'],
-  ['PLAYIT_START_TIMEOUT_MS', 'Délai de connexion IPC au daemon Playit.'],
-  ['PLAYIT_ADDRESS_TIMEOUT_MS', 'Délai d’attente de l’adresse de tunnel.'],
-  ['BDS_MAX_ZIP_BYTES', 'Taille maximale autorisée pour l’archive BDS.'],
-];
-const knownNames = new Set(known.map(([name]) => name));
-const secretName = (name) => /(?:TOKEN|KEY|SECRET|PASSWORD)/i.test(name);
+const { envPath, examplePath } = service.resolvePaths(appDirectory);
 
-function parseEnv(content) {
-  const values = new Map();
-  for (const line of content.split(/\r?\n/)) {
-    const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
-    if (!match) continue;
-    let value = match[2] ?? '';
-    if (value.length >= 2 && value[0] === '"' && value.at(-1) === '"') {
-      value = value.slice(1, -1)
-        .replace(/\\n/g, '\n')
-        .replace(/\\r/g, '\r')
-        .replace(/\\\\/g, '\\')
-        .replace(/\\"/g, '"');
-    } else if (value.length >= 2 && value[0] === "'" && value.at(-1) === "'") {
-      value = value.slice(1, -1);
+function fail(message) {
+  const error = new Error(message);
+  error.userFacing = true;
+  throw error;
+}
+
+/** Read a whole stdin stream as a value (used by the masked prompts). */
+async function readStdin() {
+  let value = '';
+  for await (const chunk of process.stdin) value += chunk.toString();
+  return value;
+}
+
+const commands = {
+  async init() {
+    const result = await service.initEnvironment({ envPath, examplePath });
+    console.log(result.output);
+    if (result.tokenGenerated) {
+      console.log('Pour afficher le jeton sur cette machine : ncraft env get PANEL_TOKEN --reveal');
+    }
+  },
+
+  async list() {
+    const snapshot = await service.inspect(envPath);
+    for (const { entry, storedValue } of snapshot.known) {
+      const shown = entry.secret
+        ? (storedValue ? maskSecret(storedValue) : '(non défini)')
+        : (storedValue || '(non défini)');
+      console.log(`${entry.key}=${shown}`);
+      console.log(`  ${entry.describe}`);
+    }
+    for (const item of snapshot.unknown) {
+      const shown = item.secret ? (item.value ? maskSecret(item.value) : '(vide)') : (item.value || '(vide)');
+      console.log(`${item.key}=${shown}  (clé avancée)`);
+    }
+  },
+
+  async get(args) {
+    const key = args[0];
+    if (!key) fail('Usage : ncraft env get CLE [--reveal]');
+    const value = await service.getValue(envPath, key);
+    const reveal = args.includes('--reveal');
+    if (value === '') {
+      console.log('');
+      return;
+    }
+    console.log(isSecretKey(key) && !reveal ? maskSecret(value) : value);
+  },
+
+  async set(args) {
+    if (args.length < 2) fail('Usage : ncraft env set CLE VALEUR');
+    const [key, ...valueParts] = args;
+    service.assertNotOnCommandLine(key);
+    const value = valueParts.join(' ');
+    const refusal = service.checkAssignment(key, value);
+    if (refusal) fail(refusal);
+    await service.setVariable(envPath, key, value, { force: true });
+    console.log(`${key} mis à jour dans .env (permissions 0600).`);
+  },
+
+  async 'set-stdin'(args) {
+    const key = args[0];
+    if (!key || args.length !== 1) fail('Usage interne : ncraft env set-stdin CLE < valeur');
+    const refusal = service.checkAssignment(key, '');
+    if (refusal && !SECRET_KEYS.includes(key)) fail(refusal);
+    const value = await readStdin();
+    await service.setVariable(envPath, key, value, { force: true });
+    console.log(`${key} mis à jour dans .env (permissions 0600).`);
+  },
+
+  async unset(args) {
+    const key = args[0];
+    if (!key) fail('Usage : ncraft env unset CLE');
+    const result = await service.unsetVariable(envPath, key);
+    if (!result.existed) {
+      console.log(`${key} était absente de .env ; rien n’a changé.`);
+      return;
+    }
+    console.log(`${key} supprimée de .env.`);
+    if (result.backup) console.log(`Sauvegarde : ${result.backup}`);
+  },
+
+  async add(args) {
+    const key = args[0];
+    if (!key) fail('Usage : ncraft env add CLE VALEUR (ou sans VALEUR pour une saisie masquée)');
+    if (KNOWN_KEYS.includes(key)) fail(`${key} est une variable connue ; utilise ncraft env set ${key}.`);
+    if (SECRET_KEYS.includes(key) || isSecretKey(key)) {
+      fail(`Utilise la saisie masquée du menu interactif pour ajouter ${key}.`);
+    }
+    const value = args.slice(1).join(' ');
+    if (!value) fail('Valeur vide : une variable n’est jamais créée sans valeur.');
+    const refusal = service.checkAssignment(key, value);
+    if (refusal) fail(refusal);
+    const exists = (await service.loadDocument(envPath)).has(key);
+    if (exists) fail(`${key} existe déjà ; utilise ncraft env set ${key} VALEUR.`);
+    await service.setVariable(envPath, key, value, { force: true });
+    console.log(`${key} ajoutée à .env (permissions 0600).`);
+  },
+
+  async reset(args) {
+    const key = args[0];
+    if (!key) fail('Usage : ncraft env reset CLE');
+    const entry = service.VARIABLE_BY_KEY.get(key);
+    if (!entry) fail(`${key} n’est pas une variable connue : aucun défaut documenté.`);
+    if (!entry.default) fail(`${key} n’a pas de valeur par défaut documentée.`);
+    await service.setVariable(envPath, key, entry.default, { force: true });
+    console.log(`${key} rétablie au défaut documenté (${entry.default}).`);
+  },
+
+  async validate(args) {
+    const json = args.includes('--json');
+    const report = await service.validateConfiguration({ envPath, examplePath });
+    if (json) {
+      console.log(JSON.stringify(report, null, 2));
     } else {
-      value = value.replace(/\s+#.*$/, '').trim();
+      const theme = createTheme(colorEnabled({ isTTY: process.stdout.isTTY }));
+      const labels = { VALID: 'VALIDE     ', WARNING: 'AVERTISSEM.', ERROR: 'ERREUR     ', OPTIONAL: 'OPTIONNEL  ' };
+      for (const result of report.results) {
+        console.log(`${(labels[result.level] ?? result.level).padEnd(11)} ${result.key.padEnd(30)} ${result.message}`);
+      }
+      console.log(
+        `\n${report.counts.valid} valide(s), ${report.counts.warning} avertissement(s), `
+          + `${report.counts.error} erreur(s), ${report.counts.optional} optionnel(s) non défini(s).`,
+      );
     }
-    values.set(match[1], value);
-  }
-  return values;
-}
+    if (!report.ok) process.exitCode = 1;
+  },
 
-function encodeValue(value) {
-  if (/[\r\n\0]/.test(value)) throw new Error('Les valeurs .env ne peuvent pas contenir de saut de ligne ni de NUL.');
-  if (/^[A-Za-z0-9_./:@+-]*$/.test(value)) return value;
-  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
-
-function replaceKey(content, key, value) {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const assignment = new RegExp(`^\\s*(?:export\\s+)?${escaped}\\s*=.*$`);
-  const lines = content.split(/\r?\n/);
-  const output = [];
-  let found = false;
-  for (const line of lines) {
-    if (!assignment.test(line)) {
-      output.push(line);
-      continue;
+  async status() {
+    const snapshot = await service.inspect(envPath);
+    const unknown = snapshot.unknown.length;
+    let configured = 0;
+    for (const { entry, storedValue } of snapshot.known) {
+      const configuredHere = storedValue !== undefined && storedValue !== '';
+      if (configuredHere) configured += 1;
+      const state = entry.secret
+        ? (configuredHere ? 'CONFIGURÉ' : 'NON DÉFINI')
+        : (configuredHere ? truncate(storedValue, 32) : '(défaut)');
+      console.log(`${entry.key.padEnd(30)} ${entry.secret && configuredHere ? '(masqué)' : state}`);
     }
-    if (found) continue;
-    output.push(`${key}=${encodeValue(value)}`);
-    found = true;
-  }
-  if (!found) {
-    while (output.length && output.at(-1) === '') output.pop();
-    output.push(`${key}=${encodeValue(value)}`);
-  }
-  return `${output.join('\n').replace(/\n*$/, '')}\n`;
-}
-
-async function storagePath() {
-  try {
-    const entry = await lstat(envPath);
-    if (entry.isSymbolicLink()) {
-      throw new Error('.env est un lien symbolique ; modifie sa cible manuellement pour éviter tout écrasement involontaire.');
+    console.log(`\n${configured}/${snapshot.known.length} variables connues définies, ${unknown} clé(s) personnalisée(s).`);
+    for (const duplicate of snapshot.duplicates) {
+      console.log(`Attention : ${duplicate.key} défini plusieurs fois (lignes ${duplicate.positions.join(', ')}).`);
     }
-    return envPath;
-  } catch (error) {
-    if (error.code === 'ENOENT') return envPath;
-    throw error;
-  }
-}
+  },
 
-async function ensurePrivatePermissions() {
-  const entry = await lstat(envPath);
-  const target = await stat(envPath);
-  if ((target.mode & 0o077) === 0) return;
-  if (entry.isSymbolicLink()) {
-    console.warn('Avertissement : .env est un lien symbolique ; les permissions de sa cible ne sont pas modifiées automatiquement.');
-    return;
-  }
-  await chmod(envPath, 0o600);
-}
-
-async function atomicWrite(content) {
-  const target = await storagePath();
-  await mkdir(path.dirname(target), { recursive: true });
-  const temporary = `${target}.tmp-${process.pid}-${randomBytes(5).toString('hex')}`;
-  try {
-    await writeFile(temporary, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    await chmod(temporary, 0o600);
-    await rename(temporary, target);
-    await chmod(target, 0o600);
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined);
-    throw error;
-  }
-}
-
-async function readCurrent() {
-  try {
-    return await readFile(envPath, 'utf8');
-  } catch (error) {
-    if (error.code === 'ENOENT') return '';
-    throw error;
-  }
-}
-
-async function setValue(key, value) {
-  if (!/^[A-Z][A-Z0-9_]*$/.test(key)) throw new Error('Nom de variable invalide. Utilise A-Z, 0-9 et _ uniquement.');
-  if (key === 'PLAYIT_SECRET_KEY') {
-    throw new Error('PLAYIT_SECRET_KEY n’est plus demandé : configure Playit depuis le dashboard. Utilise `ncraft env unset PLAYIT_SECRET_KEY` pour retirer une ancienne valeur.');
-  }
-  if (key === 'PANEL_TOKEN' && (value.length < 32 || value === 'replace-with-a-long-random-token')) {
-    throw new Error('PANEL_TOKEN doit contenir au moins 32 caractères aléatoires.');
-  }
-  const current = await readCurrent();
-  await atomicWrite(replaceKey(current, key, value));
-}
-
-async function unsetValue(key) {
-  if (!/^[A-Z][A-Z0-9_]*$/.test(key)) throw new Error('Nom de variable invalide.');
-  const current = await readCurrent();
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const assignment = new RegExp(`^\\s*(?:export\\s+)?${escaped}\\s*=.*$`);
-  const next = current.split(/\r?\n/).filter((line) => !assignment.test(line)).join('\n').replace(/\n*$/, '\n');
-  await atomicWrite(next);
-}
-
-async function migrateTunnelProviderDefault() {
-  const values = parseEnv(await readCurrent());
-  const marker = values.get('NCRAFT_TUNNEL_PROVIDER_MIGRATION');
-  let provider = (values.get('TUNNEL_PROVIDER') ?? '').trim().toLowerCase();
-  if (marker !== 'portwarp-v1') {
-    if (!provider || provider === 'localtonet') {
-      await setValue('TUNNEL_PROVIDER', 'portwarp');
-      provider = 'portwarp';
+  async import() {
+    const result = await service.importMissingDefaults({ envPath, examplePath });
+    if (result.added.length === 0) {
+      console.log('Aucune valeur par défaut manquante ; .env inchangé.');
+      return;
     }
-    await setValue('NCRAFT_TUNNEL_PROVIDER_MIGRATION', 'portwarp-v1');
-  }
-  console.log(provider || 'portwarp');
-}
+    console.log(`${result.added.length} variable(s) ajoutée(s) : ${result.added.join(', ')}`);
+    if (result.backup) console.log(`Sauvegarde : ${result.backup}`);
+  },
 
-function masked(value) {
-  if (!value) return '(non défini)';
-  if (value.length <= 6) return '••••••';
-  return `${value.slice(0, 3)}…${value.slice(-2)} (${value.length} caractères)`;
-}
+  async paths() {
+    console.log(`env: ${envPath}`);
+    console.log(`example: ${examplePath}`);
+  },
+
+  async 'migrate-tunnel-provider-default'() {
+    const document = await service.loadDocument(envPath);
+    const values = document.values();
+    const marker = values.get('NCRAFT_TUNNEL_PROVIDER_MIGRATION');
+    let provider = (values.get('TUNNEL_PROVIDER') ?? '').trim().toLowerCase();
+    if (marker !== 'portwarp-v1') {
+      if (!provider || provider === 'localtonet') {
+        await service.setVariable(envPath, 'TUNNEL_PROVIDER', 'portwarp', { force: true });
+        provider = 'portwarp';
+      }
+      await service.setVariable(envPath, 'NCRAFT_TUNNEL_PROVIDER_MIGRATION', 'portwarp-v1', { force: true });
+    }
+    console.log(provider || 'portwarp');
+  },
+
+  async menu() {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      const usage = [
+        'Le menu interactif de `ncraft env` exige un terminal (stdin et stdout TTY).',
+        '',
+        'En mode non interactif, utilise les sous-commandes :',
+        '  ncraft env list                 liste les variables (secrets masqués)',
+        '  ncraft env get CLE [--reveal]   lit une valeur',
+        '  ncraft env set CLE VALEUR       définit une valeur',
+        '  ncraft env add CLE VALEUR       ajoute une variable personnalisée',
+        '  ncraft env reset CLE            rétablit un défaut documenté',
+        '  ncraft env unset CLE            supprime une variable',
+        '  ncraft env validate [--json]    valide la configuration',
+        '  ncraft env status               état résumé',
+      ];
+      console.log(usage.join('\n'));
+      process.exitCode = 2;
+      return;
+    }
+    const theme = createTheme(colorEnabled({ isTTY: process.stdout.isTTY }));
+    const io = createTerminalIO({ theme });
+    const wizard = new EnvWizard({
+      envPath,
+      examplePath,
+      theme,
+      write: io.write,
+      ask: io.ask,
+      askValue: io.askValue,
+      restartPanel: async () => {
+        const { spawnSync } = await import('node:child_process');
+        const result = spawnSync(path.join(appDirectory, 'manage.sh'), ['restart'], { stdio: 'inherit' });
+        if (result.status !== 0) io.write(['Le redémarrage a échoué ; lance `ncraft restart` manuellement.']);
+      },
+      openEditor: async () => {
+        const { spawnSync } = await import('node:child_process');
+        io.close();
+        const editor = process.env.EDITOR || 'vi';
+        spawnSync(editor, [envPath], { stdio: 'inherit', shell: false });
+      },
+    });
+    try {
+      await wizard.run();
+    } finally {
+      io.close();
+    }
+  },
+
+  help() {
+    console.log('Usage : ncraft env [menu | list | get CLE [--reveal] | set CLE VALEUR | add CLE VALEUR]');
+    console.log('              [reset CLE | unset CLE | validate [--json] | status | import | paths | edit]');
+    console.log('Sans sous-commande, ouvre le gestionnaire interactif. Les secrets sont masqués par défaut.');
+    console.log('');
+    console.log('Variables masquées automatiquement :');
+    console.log(`  ${SECRET_KEYS.join(', ')}`);
+  },
+};
 
 async function main() {
-  const [command = 'help', ...args] = process.argv.slice(2);
-  if (command === 'init') {
-    let current;
-    let existed = true;
-    try {
-      current = await readFile(envPath, 'utf8');
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      existed = false;
-      current = await readFile(examplePath, 'utf8');
-    }
-    const values = parseEnv(current);
-    const token = values.get('PANEL_TOKEN');
-    if (token && token !== 'replace-with-a-long-random-token') {
-      await ensurePrivatePermissions();
-      console.log(existed ? '.env existant conservé sans réécriture ; valeurs préservées.' : '.env initialisé avec les valeurs de .env.example.');
-    } else {
-      current = replaceKey(current, 'PANEL_TOKEN', randomBytes(32).toString('hex'));
-      await atomicWrite(current);
-      console.log(existed ? '.env existant complété avec un PANEL_TOKEN aléatoire ; les autres valeurs sont préservées.' : '.env créé avec un PANEL_TOKEN aléatoire (0600).');
-    }
-    console.log('Pour afficher le jeton sur cette machine : ncraft env get PANEL_TOKEN --reveal');
-    return;
+  const [command = 'menu', ...args] = process.argv.slice(2);
+  // `ncraft env` with no argument opens the wizard; the wizard itself explains
+  // the non-interactive subcommands when no TTY is available.
+  const name = command === '--help' || command === '-h' ? 'help' : command;
+  const handler = commands[name];
+  if (!handler) {
+    const known = Object.keys(commands).join(', ');
+    fail(`Sous-commande env inconnue : ${name}. Sous-commandes : ${known}.`);
   }
-  if (command === 'set') {
-    if (args.length < 2) throw new Error('Usage : ncraft env set CLE VALEUR');
-    const [key, ...valueParts] = args;
-    if (['PANEL_TOKEN', 'GEMINI_API_KEY', 'NVIDIA_NIM_API_KEY', 'LOCALTONET_AUTH_TOKEN', 'LOCALTONET_API_KEY'].includes(key)) {
-      throw new Error(`Ne passe pas ${key} en argument ; utilise la saisie masquée de ncraft env set ${key}.`);
-    }
-    await setValue(key, valueParts.join(' '));
-    console.log(`${key} mis à jour dans .env (permissions 0600).`);
-    return;
-  }
-  if (command === 'set-stdin') {
-    const key = args[0];
-    if (!key || args.length !== 1) throw new Error('Usage interne : ncraft env set-stdin CLE < valeur');
-    let value = '';
-    for await (const chunk of process.stdin) value += chunk.toString();
-    await setValue(key, value);
-    console.log(`${key} mis à jour dans .env (permissions 0600).`);
-    return;
-  }
-  if (command === 'unset') {
-    const key = args[0];
-    if (!key) throw new Error('Usage : ncraft env unset CLE');
-    await unsetValue(key);
-    console.log(`${key} supprimée de .env.`);
-    return;
-  }
-  if (command === 'get') {
-    const key = args[0];
-    if (!key) throw new Error('Usage : ncraft env get CLE [--reveal]');
-    const values = parseEnv(await readCurrent());
-    const value = values.get(key) ?? '';
-    console.log(secretName(key) && !args.includes('--reveal') ? masked(value) : value);
-    return;
-  }
-  if (command === 'migrate-tunnel-provider-default') {
-    await migrateTunnelProviderDefault();
-    return;
-  }
-  if (command === 'list') {
-    const values = parseEnv(await readCurrent());
-    const printed = new Set();
-    for (const [key, description] of known) {
-      const value = values.get(key) ?? '';
-      console.log(`${key}=${secretName(key) ? masked(value) : (value || '(non défini)')}`);
-      console.log(`  ${description}`);
-      printed.add(key);
-    }
-    for (const [key, value] of values) {
-      if (printed.has(key)) continue;
-      console.log(`${key}=${secretName(key) ? masked(value) : (value || '(vide)')}  (clé avancée)`);
-    }
-    return;
-  }
-  if (command === 'help' || command === '--help' || command === '-h') {
-    console.log('Usage : ncraft env [list | get CLE [--reveal] | set CLE VALEUR | unset CLE | edit]');
-    console.log('Sans sous-commande, ouvre le menu interactif. Les secrets sont masqués par défaut.');
-    return;
-  }
-  throw new Error(`Sous-commande env inconnue : ${command}`);
+  await handler(args);
 }
 
 main().catch((error) => {
-  console.error(`Erreur .env : ${error.message}`);
+  const message = error?.userFacing ? error.message : `Erreur .env : ${error?.message ?? error}`;
+  console.error(message);
   process.exitCode = 1;
 });
