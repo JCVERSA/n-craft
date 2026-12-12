@@ -86,6 +86,8 @@ test('panelHelpers validate hashes, byte/duration formatting, and deploy configu
   assert.equal(isValidForm({ ...valid, eulaAccepted: false }), false);
   assert.equal(isValidForm({ ...valid, adminXuids: ['2535412894129841', '2535412894129841'] }), false);
   assert.equal(isValidForm({ ...valid, adminXuids: ['not-a-xuid'] }), false);
+  assert.equal(isValidForm({ ...valid, adminXuids: [] }), false);
+  assert.equal(isValidForm({ ...valid, adminXuids: [] }, true), true, 'operator may submit a redacted baseline');
 
   assert.equal(hasConfigurationSettingsChanged(valid, { ...valid }), false);
   assert.equal(hasConfigurationSettingsChanged(valid, { ...valid, maxPlayers: 20 }), true);
@@ -135,6 +137,14 @@ test('PanelLoginView renders unconfigured warning, credential labels, and error 
   }));
   assert.match(accountLoginMarkup, /Mot de passe du compte/);
   assert.match(accountLoginMarkup, /Identifiants refusés\./);
+  const unavailable = renderToStaticMarkup(h(PanelLoginView, {
+    authStatus: null, reduceMotion: true, loginUsername: '', onUsernameChange: () => undefined,
+    token: '', onTokenChange: () => undefined, showToken: false, onToggleShowToken: () => undefined,
+    loginBusy: false, loginError: 'Réseau indisponible.', onRetryAuth: () => undefined, onSubmit: () => undefined,
+  }));
+  assert.match(unavailable, /État de connexion indisponible/);
+  assert.match(unavailable, /Réessayer/);
+  assert.doesNotMatch(unavailable, /PANEL_TOKEN n’est pas configuré/);
 });
 
 test('DeployPanel enforces strict RBAC by locking adminXuids editing for non-admin operators', () => {
@@ -181,7 +191,8 @@ test('DeployPanel enforces strict RBAC by locking adminXuids editing for non-adm
 
   const operatorMarkup = renderToStaticMarkup(h(DeployPanel, { ...baseProps, canAdmin: false }));
   assert.match(operatorMarkup, /Seuls les comptes admin ou propriétaire peuvent définir ou modifier les XUID/);
-  assert.match(operatorMarkup, /aria-label="XUID administrateur 1"[^>]*disabled=""/);
+  assert.doesNotMatch(operatorMarkup, /aria-label="XUID administrateur 1"/);
+  assert.doesNotMatch(operatorMarkup, /2535412894129841/);
 
   const adminMarkup = renderToStaticMarkup(h(DeployPanel, { ...baseProps, canAdmin: true }));
   assert.doesNotMatch(adminMarkup, /Seuls les comptes admin ou propriétaire peuvent définir ou modifier les XUID/);
@@ -262,7 +273,7 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
     configurationLocked: false,
   }));
   assert.match(operatorMarkup, /99887766/);
-  assert.match(operatorMarkup, /Exporter/);
+  assert.doesNotMatch(operatorMarkup, /Exporter/);
   assert.doesNotMatch(operatorMarkup, /> Supprimer</);
 
   const adminMarkup = renderToStaticMarkup(h(WorldsPanel, {
@@ -275,7 +286,7 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
   assert.match(adminMarkup, /> Supprimer</);
 });
 
-test('OperationsView hides snapshot download links for viewer and exposes them to operator', () => {
+test('OperationsView reserves snapshot and diagnostic downloads for admins', () => {
   const world = sampleWorld();
   const snapshots: SnapshotManagerSnapshot = {
     settings: {
@@ -332,7 +343,19 @@ test('OperationsView hides snapshot download links for viewer and exposes them t
       onNotify: () => undefined,
     })),
   );
-  assert.match(operatorHtml, /\/api\/server\/snapshots\/snap-1234567890\/download/);
+  assert.doesNotMatch(operatorHtml, /\/api\/server\/snapshots\/snap-1234567890\/download/);
+  assert.doesNotMatch(operatorHtml, /href="\/api\/server\/diagnostics\/export"/);
+
+  const adminHtml = renderToStaticMarkup(
+    h(DialogProvider, null, h(OperationsView, {
+      role: 'admin',
+      authStatus: { configured: true, authenticated: true, role: 'admin', username: 'admin' },
+      worlds: [world], state: null, system: null, snapshots, recovery: null, monitoring: null,
+      refreshStatus: async () => undefined, onNotify: () => undefined,
+    })),
+  );
+  assert.match(adminHtml, /\/api\/server\/snapshots\/snap-1234567890\/download/);
+  assert.match(adminHtml, /href="\/api\/server\/diagnostics\/export"/);
 });
 
 test('frontend sources preserve brand mark orientation, DialogProvider confirmations, and zero Google Fonts links', async () => {

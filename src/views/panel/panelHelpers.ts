@@ -10,40 +10,9 @@ import {
 } from 'lucide-react';
 import type { BranchedMenuItem } from '../../components/BranchedMenu.jsx';
 import type { SegmentOption } from '../../components/RubberSegment.tsx';
-import type { MonitoringSnapshot } from '../../monitoring.ts';
 import type { MetricStorage } from '../../utils/metricHistory.ts';
-import type {
-  ChatbotSnapshot,
-  ConsoleLog,
-  DeployConfiguration,
-  PersistentPanelState,
-  PipelineStep,
-  PlayitSetupSnapshot,
-  PortwarpLoginSnapshot,
-  RecoverySnapshot,
-  ScheduledRestartSnapshot,
-  SnapshotManagerSnapshot,
-  SystemPreflight,
-  TunnelProvider,
-  VersionEntry,
-} from '../../types/backend.ts';
-
-export interface StatusResponse {
-  state: PersistentPanelState;
-  tunnelProvider: TunnelProvider;
-  playitSetup: PlayitSetupSnapshot;
-  portwarpSetup: PortwarpLoginSnapshot;
-  system: SystemPreflight;
-  serverDirectory: string;
-  deployBusy: boolean;
-  scheduler: ScheduledRestartSnapshot;
-  chatbot: ChatbotSnapshot;
-  snapshots: SnapshotManagerSnapshot;
-  recovery: RecoverySnapshot;
-  monitoring: MonitoringSnapshot;
-}
-
-export type PublicVersion = Omit<VersionEntry, 'downloadUrl'>;
+import type { ConsoleLog, DeployConfiguration, PipelineStep } from '../../types/backend.ts';
+export type { StatusResponse, PublicVersion } from '../../api/contracts.ts';
 
 export type PanelTabId =
   | 'overview'
@@ -159,25 +128,9 @@ export function getMetricStorage(): MetricStorage | null {
   }
 }
 
-export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-  }
-}
-
-export async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers);
-  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  const response = await fetch(url, {
-    ...options,
-    headers,
-    credentials: 'same-origin',
-    cache: 'no-store',
-  });
-  const payload = await response.json().catch(() => ({})) as { error?: string } & T;
-  if (!response.ok) throw new ApiError(payload.error || `Erreur HTTP ${response.status}.`, response.status);
-  return payload;
-}
+// Kept as a re-export for existing panel components while the shared client is
+// also available to the future reference UI.
+export { ApiError, apiRequest } from '../../api/client.ts';
 
 export function formatBytes(bytes: number | null): string {
   if (bytes === null) return 'inconnu';
@@ -234,17 +187,18 @@ export function statusLabel(status: string): string {
   return labels[status] ?? status.toUpperCase();
 }
 
-export function isValidForm(configuration: DeployConfiguration): boolean {
+export function isValidForm(configuration: DeployConfiguration, allowRedactedAdminXuids = false): boolean {
+  const validAdmins = allowRedactedAdminXuids && configuration.adminXuids.length === 0
+    || configuration.adminXuids.length >= 1 && configuration.adminXuids.length <= 3
+      && configuration.adminXuids.every((xuid) => /^\d{1,20}$/.test(xuid))
+      && new Set(configuration.adminXuids).size === configuration.adminXuids.length;
   return Boolean(
     configuration.version &&
     configuration.serverName.trim() &&
     configuration.levelName.trim() &&
     Number.isSafeInteger(configuration.maxPlayers) && configuration.maxPlayers > 0 &&
     Number.isSafeInteger(configuration.viewDistance) && configuration.viewDistance > 0 &&
-    configuration.adminXuids.length >= 1 && configuration.adminXuids.length <= 3 &&
-    configuration.adminXuids.every((xuid) => /^\d{1,20}$/.test(xuid)) &&
-    new Set(configuration.adminXuids).size === configuration.adminXuids.length &&
-    configuration.eulaAccepted,
+    validAdmins && configuration.eulaAccepted,
   );
 }
 

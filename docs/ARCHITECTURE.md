@@ -39,14 +39,15 @@ Missing builds/dependencies/tokens, unrelated invalid configuration, or applicat
 
 ## 2. Frontend Module Structure
 
-The [frontend integration foundation](FRONTEND_INTEGRATION.md) records the newer reference commit, planned integration boundaries, and unresolved security findings.
+The [frontend integration foundation](FRONTEND_INTEGRATION.md) records the pinned reference, staged integration boundaries, local security work, and remaining release gates.
 
 - `src/App.tsx` — Mounts `DialogProvider` (`NebulaModal`) and `LivePanelView`.
-- `src/views/LivePanelView.tsx` — Session lifecycle, status/world polling, `/api/server/console` WebSocket client (including immediate logout on close code `4401`), hash-synced navigation, and lazy tab orchestration. Failed status reads clear live state instead of showing invented values.
+- `src/views/LivePanelView.tsx` — Session lifecycle, status/world polling, `/api/server/console` WebSocket client, hash-synced navigation, and lazy tab orchestration. A `4401` socket close expires the session; `4403` reloads its role. Principal changes cancel dialogs and discard stale API results. Failed status reads clear live state instead of inventing values.
+- `src/api/` — Same-origin bounded JSON client, authentication and account wrappers, presentation-only permissions, WebSocket parsing, and runtime contracts for key live data. Server checks remain authoritative.
 - `src/components/LiveDashboardShell.tsx` — Responsive authenticated navigation, real role/account, real alerts, search, and local display preferences; no prototype role switching.
 - `demo.html` / `src/demo/` — Separate, initially locked prototype copied from `JCVERSA/ncrafto` commit `43ab94e7663f4047a2493779cb128c0f86a205c9`. Its data/actions stay simulated, the banner persists, storage keys are separated, and a `connect-src 'none'; form-action 'none'` CSP blocks requests/submissions. It is same-origin, not a sandbox against malicious scripts; static assets and user-clicked external links still use normal browser navigation. The source repository exposed no root license file at that commit; review redistribution rights and preserved component/asset notices.
 - `src/views/panel/`
-  - `panelHelpers.ts` — Shared types, tab metadata, API client (`apiRequest`), byte/duration formatters, and configuration validators.
+  - `panelHelpers.ts` — Shared types, tab metadata, API-client re-export, byte/duration formatters, and configuration validators.
   - `PanelPrimitives.tsx` — `PanelHeading`, `StatusPill`, `LiveUptime`, `MetricTile`, `WorldDetail`, `CheckRow`, and `PanelLoadingFallback`.
   - `PanelLoginView.tsx` — Unauthenticated `PANEL_TOKEN` / named-account sign-in view.
   - `OverviewPanel.tsx` — Eagerly loaded landing tab (server lifecycle hero, tunnel relay status, live CPU/RAM chart, active world summary).
@@ -54,7 +55,7 @@ The [frontend integration foundation](FRONTEND_INTEGRATION.md) records the newer
   - `WorldsPanel.tsx` *(lazy)* — Isolated per-version world manager (recursive `sizeBytes` display, import/export/rename/delete) and per-world Bedrock pack manager.
   - `DiagnosticsPanel.tsx` *(lazy)* — In-game chatbot status/device-flow controls, real-time deploy pipeline stepper, and container preflight checks.
   - `ServerSettingsControls.tsx` — API-backed instance-wide advanced properties and admin-only staged tunnel/restart settings; no fake values.
-  - `ConsolePanel.tsx` *(lazy)* — Live Bedrock `stdin`/`stdout` console over WebSocket.
+  - `ConsolePanel.tsx` *(lazy)* — Role-limited Bedrock commands and administrator-only raw console lines over WebSocket.
 - `src/views/OperationsView.tsx` *(lazy)* — Online/offline snapshots, RakNet UDP ping probes, crash recovery, resource alerts, player/XUID roster, `owner` account management, redacted diagnostics export, and audit log.
 - `src/views/PixelStudioView.tsx` *(lazy)* — Browser-local sprite & animation editor with optional `operator`+ AI generation.
 
@@ -62,7 +63,7 @@ The [frontend integration foundation](FRONTEND_INTEGRATION.md) records the newer
 
 ## 3. Security & RBAC Model
 
-> **Known gaps pending remediation:** authenticated viewers can currently receive raw console lines via REST and WebSocket, player XUIDs can appear in roster responses and derived identifiers, and operators can receive administrator XUIDs. `reload` is not currently classified as a privileged console command. When proxy trust is enabled, forwarded host/protocol handling also needs socket-peer validation. Do not treat the current behavior as satisfying the requested administrator-only console/XUID policy; see [the integration foundation](FRONTEND_INTEGRATION.md).
+> **Scope and release status:** the controls below describe the local Step 3B changes, not a verified remote deployment. They protect the identified API fields and normal roster identities; they do not prove arbitrary user-supplied world names or other free-form content are anonymous. The demo remains separate and simulated. See [the integration foundation](FRONTEND_INTEGRATION.md) for limitations and release gates.
 
 ### Settings persistence and safety
 
@@ -73,16 +74,18 @@ The [frontend integration foundation](FRONTEND_INTEGRATION.md) records the newer
 
 ### Authentication & Transport
 - **Owner credential**: `PANEL_TOKEN` in `.env` (`0600`), verified with constant-time comparison and rejected if left at the example placeholder.
-- **Named accounts**: `admin`, `operator`, and `viewer` stored in `data/panel-users.json` (`0600`) using random salts and `crypto.scrypt`.
-- **Sessions**: In-memory session map (`nebula_panel_session` cookie: `HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` when `NODE_ENV=production`), capped with oldest-session eviction.
-- **Transport & CSRF**: In production (`NODE_ENV=production`), `requireHttpsInProduction` and `isHttpsRequest` reject plain HTTP on both Express routes (except `/api/health`) and `/api/server/console` WebSocket upgrades. All state-changing HTTP routes and WebSocket upgrades enforce `isSameOriginRequest` (`Origin` / `Referer` verification respecting explicit `PANEL_TRUST_PROXY`).
-- **Live revocation**: `PanelAuthService.onSessionChange` notifies active `/api/server/console` WebSockets whenever a session is logged out, deleted, or re-roled; revoked sockets close immediately with code `4401`.
+- **Named accounts**: `admin`, `operator`, and `viewer` stored in `DATA_DIR/panel-users.json` (`0600`) using random salts and `crypto.scrypt`. Passwords are 12–128 characters. Unknown valid-length usernames also perform a dummy scrypt; unexpected account-store errors are not returned to clients.
+- **Sessions**: In-memory session map (`nebula_panel_session` cookie: `HttpOnly`, `SameSite=Strict`, `Path=/`, 12-hour expiry, `Secure` when `NODE_ENV=production`), capped with oldest-session eviction.
+- **Transport & CSRF**: In production, plain HTTP is rejected for interactive routes and the WebSocket (the non-sensitive `/api/health` is exempt). Mutations and WebSocket upgrades require a matching `Origin` or `Referer`. Forwarded host/protocol are honored only for an explicitly trusted socket peer. Configure narrow `PANEL_TRUST_PROXY` IP/CIDRs and preferably the exact `PANEL_ORIGIN`; the edge must replace incoming forwarded headers and the panel must not be reachable around it. Wildcards, universal ranges and unsafe aliases are rejected. Positive numeric hop counts are **ignored**: migrate them to explicit proxy IP/CIDRs before restart or proxied HTTPS access will fail closed.
+- **Live revocation**: Server-side authorization uses the current session and role on each request. Active console sockets close with `4401` on revocation/expiry and `4403` on a role change. Without an open console socket, the visible UI rechecks a session every 30 seconds and when the page becomes visible; this is not instantaneous UI notification. Sensitive delayed responses recheck roles and active archive streams are interrupted on demotion. A mutation already admitted may still finish after a role changes; do not assume revocation rolls it back.
 
 ### Role Enforcement & Redaction
-- **`viewer`**: Read-only access. World `seed`s, configuration `adminXuids`, the separate admin list in `GET /api/server/players`, and ephemeral setup/claim codes (Portwarp, Playit, Microsoft device code) are redacted in the relevant payloads. As noted above, player XUIDs and raw console lines are not fully restricted. A viewer cannot download `.mcworld` exports or snapshots, send console commands, or invoke Pixel Studio AI.
-- **`operator`**: Operational control (start/stop, deploy, gameplay settings, world import/rename/export, manual snapshot creation & download, standard console commands, tunnel/chatbot linking, Pixel Studio AI). Cannot delete worlds, modify `adminXuids`, restore/delete/schedule snapshots, import/activate Bedrock packs, edit crash-recovery/monitoring settings, or send commands currently classified as privileged (`op`, `deop`, `allowlist`, `whitelist`, `permission`, `permissions`). The command filter does not currently classify `reload` as privileged.
-- **`admin`**: Full server, world, pack, snapshot, recovery, monitoring, `adminXuids`, privileged console, and audit-log access.
+- **`viewer`**: Read-only access. World seeds, administrator XUIDs, player XUIDs, raw logs, server-directory paths and setup/claim codes are withheld by the relevant APIs. Roster IDs are pseudonymized within the process, while player names may still be visible. No console commands, archive downloads or Pixel Studio AI.
+- **`operator`**: Operational control includes start/stop, deploy, gameplay settings, world import/rename, manual snapshots, tunnel/chatbot linking and Pixel Studio AI. Operators can see seeds and use setup codes, but not administrator or player XUIDs or raw logs. Console input is limited to `say`, `tell`, `msg`, `w`, `me` and `list`; all other commands, including `reload`, require an admin. An accepted stdin write does not prove execution. Operators cannot download archives/diagnostics, delete worlds, modify admin XUIDs, restore/delete/schedule snapshots, manage packs or edit recovery/monitoring thresholds.
+- **`admin`**: Full server, world, pack, snapshot, recovery, monitoring, XUID, raw console, archive/diagnostic export, and audit-log access.
 - **`owner`**: All `admin` privileges plus creating, re-roling, and deleting panel user accounts.
+
+Operator configuration writes merge administrator XUIDs from a trusted stored baseline; a missing baseline fails closed. Conflicting in-process configuration/world writes are serialized or refused, including while the deployment pipeline is active. This is not a cross-process lock against arbitrary external editors. Diagnostic schema 2 uses selected fields and omits free-form logs, but metrics and timestamps remain sensitive and must be reviewed before sharing. World and snapshot archives can contain player identities, so their downloads are administrator-only.
 
 ---
 

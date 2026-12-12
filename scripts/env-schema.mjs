@@ -25,6 +25,8 @@
  *   validate   (value, context) => null | { level: 'error'|'warning', message }
  */
 
+import { isIP } from 'node:net';
+
 export const CATEGORIES = [
   { id: 'general', title: 'Configuration générale' },
   { id: 'security', title: 'Dashboard et sécurité' },
@@ -106,8 +108,8 @@ function originRule(value) {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return { level: 'error', message: 'Schéma non supporté : http ou https attendu.' };
   }
-  if (parsed.pathname !== '/' || parsed.search || parsed.hash) {
-    return { level: 'error', message: 'Indique une origine seule, sans chemin, requête ni fragment.' };
+  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    return { level: 'error', message: 'Indique une origine seule, sans identifiants, chemin, requête ni fragment.' };
   }
   if (parsed.protocol === 'http:') {
     return { level: 'warning', message: 'HTTP non chiffré : le panneau exige HTTPS en production.' };
@@ -118,18 +120,32 @@ function originRule(value) {
 function trustProxyRule(value) {
   const raw = trim(value);
   if (raw === '') return null;
-  if (/^\d+$/.test(raw)) return null;
+  if (/^\d+$/.test(raw)) {
+    const hops = Number(raw);
+    if (!Number.isSafeInteger(hops)) return { level: 'error', message: 'Nombre de hops trop grand.' };
+    return hops === 0 ? null : { level: 'warning', message: 'Le nombre de hops est ignoré ; configure les IP/CIDR des proxies fiables avant le redémarrage.' };
+  }
   if (raw.toLowerCase() === 'true' || raw.toLowerCase() === 'false') {
     return raw.toLowerCase() === 'true'
-      ? { level: 'error', message: 'Ne fais pas confiance à tous les proxies : indique un nombre de hops ou des IP/CIDR.' }
+      ? { level: 'error', message: 'Ne fais pas confiance à tous les proxies : indique des IP/CIDR explicites.' }
       : null;
   }
   if (raw.includes('*')) {
-    return { level: 'error', message: 'Joker refusé : indique un nombre de hops ou des IP/CIDR explicites.' };
+    return { level: 'error', message: 'Joker refusé : indique des IP/CIDR explicites.' };
   }
   const entries = raw.split(',').map((entry) => entry.trim()).filter(Boolean);
   if (entries.length === 0) return null;
-  const invalid = entries.filter((entry) => !/^[0-9a-fA-F:.]+(\/\d{1,3})?$/.test(entry));
+  const invalid = entries.filter((entry) => {
+    const [address, prefix, ...extra] = entry.split('/');
+    const family = isIP(address);
+    if (!family || address.includes('%') || extra.length > 0) return true;
+    if (prefix === undefined) return false;
+    if (!/^\d{1,3}$/.test(prefix)) return true;
+    const bits = Number(prefix);
+    if (bits < 1 || bits > (family === 4 ? 32 : 128)) return true;
+    const mapped = family === 6 && new URL(`http://[${address}]/`).hostname.slice(1, -1).startsWith('::ffff:');
+    return mapped && bits <= 96;
+  });
   if (invalid.length > 0) {
     return { level: 'error', message: `Entrée(s) invalide(s) : ${invalid.join(', ')}.` };
   }
@@ -249,7 +265,7 @@ export const VARIABLES = [
     key: 'PANEL_TRUST_PROXY',
     category: 'security',
     label: 'Proxies de confiance',
-    describe: 'Nombre de hops ou liste d’IP/CIDR de confiance ; 0 par défaut.',
+    describe: 'IP/CIDR explicites des proxies de confiance ; 0 par défaut. Les nombres de hops positifs sont ignorés.',
     default: '0',
     secret: false,
     required: false,

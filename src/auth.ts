@@ -11,6 +11,11 @@ const MAX_TRACKED_SESSIONS = 4096;
 const USER_STORE_SCHEMA = 1;
 const ROLE_WEIGHT: Record<PanelRole, number> = { viewer: 1, operator: 2, admin: 3, owner: 4 };
 const USER_ROLES = new Set<PanelRole>(['admin', 'operator', 'viewer']);
+const DUMMY_PASSWORD_SALT = Buffer.alloc(16);
+const DUMMY_PASSWORD_HASH = Buffer.alloc(64);
+
+/** Safe, user-correctable account validation failure (not a storage error). */
+export class PanelUserInputError extends Error {}
 
 interface StoredPanelUser {
   id: string;
@@ -63,14 +68,14 @@ function normalizedUsername(username: string): string {
 
 function validateUsername(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_.-]{3,32}$/.test(value)) {
-    throw new Error('Le nom de compte doit contenir 3 à 32 lettres, chiffres, points, tirets ou soulignés.');
+    throw new PanelUserInputError('Le nom de compte doit contenir 3 à 32 lettres, chiffres, points, tirets ou soulignés.');
   }
   return value;
 }
 
 function validateUserRole(value: unknown): Exclude<PanelRole, 'owner'> {
   if (typeof value !== 'string' || !USER_ROLES.has(value as PanelRole)) {
-    throw new Error('Le rôle doit être admin, operator ou viewer ; owner est réservé au jeton PANEL_TOKEN.');
+    throw new PanelUserInputError('Le rôle doit être admin, operator ou viewer ; owner est réservé au jeton PANEL_TOKEN.');
   }
   return value as Exclude<PanelRole, 'owner'>;
 }
@@ -167,15 +172,16 @@ export class PanelAuthService {
     if (typeof credentials.username !== 'string' || typeof credentials.password !== 'string'
       || credentials.username.length > 32 || credentials.password.length < 1 || credentials.password.length > 128) return null;
     const user = this.users.find((candidate) => normalizedUsername(candidate.username) === normalizedUsername(credentials.username as string));
-    if (!user) return null;
     let computed: Buffer;
     try {
-      computed = scryptSync(credentials.password, Buffer.from(user.salt, 'base64url'), 64);
+      // Perform the same costly derivation for unknown names to avoid a simple
+      // timing oracle for account enumeration.
+      computed = scryptSync(credentials.password, user ? Buffer.from(user.salt, 'base64url') : DUMMY_PASSWORD_SALT, 64);
     } catch {
       return null;
     }
-    const expected = Buffer.from(user.passwordHash, 'base64url');
-    if (computed.length !== expected.length || !timingSafeEqual(computed, expected)) return null;
+    const expected = user ? Buffer.from(user.passwordHash, 'base64url') : DUMMY_PASSWORD_HASH;
+    if (computed.length !== expected.length || !timingSafeEqual(computed, expected) || !user) return null;
     return { username: user.username, role: user.role, userId: user.id };
   }
 
@@ -284,10 +290,10 @@ export class PanelAuthService {
       const username = validateUsername(usernameInput);
       const role = validateUserRole(roleInput);
       if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
-        throw new Error('Le mot de passe doit contenir entre 12 et 128 caractères.');
+        throw new PanelUserInputError('Le mot de passe doit contenir entre 12 et 128 caractères.');
       }
       if (this.users.some((user) => normalizedUsername(user.username) === normalizedUsername(username))) {
-        throw new Error('Un compte avec ce nom existe déjà.');
+        throw new PanelUserInputError('Un compte avec ce nom existe déjà.');
       }
       const salt = randomBytes(16);
       const user: StoredPanelUser = {
@@ -313,7 +319,7 @@ export class PanelAuthService {
     return this.mutateUsers(async () => {
       const role = validateUserRole(roleInput);
       const existing = this.users.find((user) => user.id === id);
-      if (!existing) throw new Error('Compte panneau introuvable.');
+      if (!existing) throw new PanelUserInputError('Compte panneau introuvable.');
       const before = this.users;
       this.users = this.users.map((user) => user.id === id ? { ...user, role } : user);
       try {
@@ -338,7 +344,7 @@ export class PanelAuthService {
     return this.mutateUsers(async () => {
       const before = this.users;
       const next = before.filter((user) => user.id !== id);
-      if (next.length === before.length) throw new Error('Compte panneau introuvable.');
+      if (next.length === before.length) throw new PanelUserInputError('Compte panneau introuvable.');
       this.users = next;
       try {
         await this.persistUsers();
@@ -380,14 +386,10 @@ export class PanelAuthService {
   }
 }
 
-const PRIVILEGED_CONSOLE_COMMANDS = new Set([
-  'op',
-  'deop',
-  'permission',
-  'permissions',
-  'allowlist',
-  'whitelist',
-]);
+// An operator's stdin access is deliberately narrower than Bedrock's full
+// command language. A denylist of `op`/`reload` is bypassable through nested
+// commands, functions, command blocks, scripts and future command additions.
+const OPERATOR_CONSOLE_COMMANDS = new Set(['say', 'tell', 'msg', 'w', 'me', 'list']);
 
 export function hasMinimumRole(role: PanelRole | null | undefined, minimumRole: PanelRole): boolean {
   if (!role) return false;
@@ -402,35 +404,46 @@ export function sameAdminXuids(left: readonly string[] | undefined, right: reado
   return normalizedLeft.every((value, index) => value === normalizedRight[index]);
 }
 
-export function isPrivilegedConsoleCommand(command: string): boolean {
-  const token = command.trim().replace(/^\/+/, '').split(/\s+/, 1)[0]?.toLowerCase() ?? '';
-  return PRIVILEGED_CONSOLE_COMMANDS.has(token);
+export function isOperatorConsoleCommandAllowed(command: string): boolean {
+  // Reject control characters and non-ASCII separators before examining the
+  // first word. Only a single optional slash and literal spaces are accepted.
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(command)) return false;
+  const match = /^\/?([A-Za-z]+)(?: |$)/.exec(command.trim());
+  return Boolean(match && OPERATOR_CONSOLE_COMMANDS.has(match[1]!.toLowerCase()));
 }
 
 export function redactPanelStateForRole<T extends Partial<PersistentPanelState>>(
   state: T,
   role: PanelRole | null | undefined,
 ): T {
-  if (hasMinimumRole(role, 'operator') || !state.activeConfig) return state;
+  if (hasMinimumRole(role, 'admin')) return state;
+  const canViewSeed = hasMinimumRole(role, 'operator');
+  const hiddenError = (error: string | null) => error ? 'Détails de l’erreur réservés aux administrateurs.' : null;
   return {
     ...state,
-    activeConfig: {
+    ...(state.pipeline ? { pipeline: { ...state.pipeline, error: hiddenError(state.pipeline.error) } } : {}),
+    ...(state.server ? { server: { ...state.server, error: hiddenError(state.server.error) } } : {}),
+    ...(state.playit ? { playit: { ...state.playit, error: hiddenError(state.playit.error) } } : {}),
+    ...(state.portwarp ? { portwarp: { ...state.portwarp, error: hiddenError(state.portwarp.error) } } : {}),
+    ...(state.localtonet ? { localtonet: { ...state.localtonet, error: hiddenError(state.localtonet.error) } } : {}),
+    ...(state.activeConfig ? { activeConfig: {
       ...state.activeConfig,
-      seed: '',
+      seed: canViewSeed ? state.activeConfig.seed : '',
       adminXuids: [],
-    },
+    } } : {}),
   };
 }
 
 export function redactWorldForRole(world: ManagedWorld, role: PanelRole | null | undefined): ManagedWorld {
-  if (hasMinimumRole(role, 'operator')) return world;
+  if (hasMinimumRole(role, 'admin')) return world;
+  const canViewSeed = hasMinimumRole(role, 'operator');
   return {
     ...world,
-    seed: null,
+    seed: canViewSeed ? world.seed : null,
     configuration: world.configuration
       ? {
         ...world.configuration,
-        seed: '',
+        seed: canViewSeed ? world.configuration.seed : '',
         adminXuids: [],
       }
       : null,

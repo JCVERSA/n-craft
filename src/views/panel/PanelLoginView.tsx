@@ -16,6 +16,7 @@ export interface PanelLoginViewProps {
   onToggleShowToken: () => void;
   loginBusy: boolean;
   loginError: string;
+  onRetryAuth?: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }
 
@@ -30,6 +31,7 @@ export function PanelLoginView({
   onToggleShowToken,
   loginBusy,
   loginError,
+  onRetryAuth,
   onSubmit,
 }: PanelLoginViewProps) {
   return (
@@ -92,10 +94,17 @@ export function PanelLoginView({
           <p className="login-security-copy">
             Utilise un compte de rôle ou laisse le nom vide pour te connecter avec PANEL_TOKEN. Le secret n’est pas conservé dans le navigateur.
           </p>
-          {!authStatus?.configured && (
+          {authStatus?.configured === false && (
             <div role="alert" className="nether-callout nether-callout--danger">
               <AlertTriangle size={17} />
               <span>PANEL_TOKEN n’est pas configuré dans l’environnement du conteneur. Définis-le, puis redémarre le panneau.</span>
+            </div>
+          )}
+          {authStatus === null && (
+            <div role="status" className="nether-callout nether-callout--danger">
+              <AlertTriangle size={17} />
+              <span>État de connexion indisponible. Vérifie la connexion au panneau.</span>
+              {onRetryAuth && <button type="button" className="nether-btn nether-btn--quiet" onClick={onRetryAuth}>Réessayer</button>}
             </div>
           )}
           <form onSubmit={onSubmit} className="login-form">

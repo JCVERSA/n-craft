@@ -1,5 +1,55 @@
 import type { ConsoleLog, MonitoringSample, OperationAlert, SystemPreflight } from './types/backend.ts';
 
+/** Export only explicitly selected operational values; regex redaction is not a privacy boundary. */
+export function diagnosticTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+function diagnosticNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+export function diagnosticSystemSummary(system: SystemPreflight) {
+  return {
+    checkedAt: diagnosticTimestamp(system.checkedAt),
+    glibcVersion: system.glibcVersion && /^\d+(?:\.\d+){0,3}$/.test(system.glibcVersion) ? system.glibcVersion : null,
+    checks: {
+      glibc: system.glibc.ok === true,
+      libcurl: system.libcurl.ok === true,
+      legacyOpenSsl: system.legacyOpenSsl.ok === true,
+      portwarpBinary: system.portwarpBinary.ok === true,
+      localtonetBinary: system.localtonetBinary.ok === true,
+      playitBinary: system.playitBinary.ok === true,
+      playitCliBinary: system.playitCliBinary.ok === true,
+      bedrockBinary: system.bedrockBinary.ok === true,
+    },
+    deployReady: system.deployReady === true,
+    memoryLimitBytes: diagnosticNumber(system.memoryLimitBytes),
+    memoryRequirementBytes: diagnosticNumber(system.memoryRequirementBytes),
+    memoryWarning: system.memoryWarning === true,
+    dataDiskFreeBytes: diagnosticNumber(system.dataDiskFreeBytes),
+    serverDiskFreeBytes: diagnosticNumber(system.serverDiskFreeBytes),
+    dataDiskRequiredBytes: diagnosticNumber(system.dataDiskRequiredBytes),
+    serverDiskRequiredBytes: diagnosticNumber(system.serverDiskRequiredBytes),
+    sharedDiskVolume: typeof system.sharedDiskVolume === 'boolean' ? system.sharedDiskVolume : null,
+    diskWarning: system.diskWarning === true,
+    warningCount: system.warnings.length,
+  };
+}
+
+export function diagnosticSamples(samples: readonly MonitoringSample[]) {
+  return samples.slice(-240).map((sample) => ({
+    timestamp: diagnosticTimestamp(sample.timestamp),
+    cpuPercent: diagnosticNumber(sample.cpuPercent),
+    memoryBytes: diagnosticNumber(sample.memoryBytes),
+    playersOnline: diagnosticNumber(sample.playersOnline),
+    dataDiskFreeBytes: diagnosticNumber(sample.dataDiskFreeBytes),
+    serverDiskFreeBytes: diagnosticNumber(sample.serverDiskFreeBytes),
+  }));
+}
+
 export function redactDiagnosticText(value: string): string {
   return value
     .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [REDACTED]')

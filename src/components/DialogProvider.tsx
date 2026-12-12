@@ -24,6 +24,8 @@ export interface DialogController {
   alert(options: DialogOptions): Promise<void>;
   confirm(options: DialogOptions): Promise<boolean>;
   prompt(options: PromptDialogOptions): Promise<string | null>;
+  /** Cancel open and queued dialogs when the authenticated principal changes. */
+  dismissAll(): void;
 }
 
 type DialogKind = 'alert' | 'confirm' | 'prompt';
@@ -165,6 +167,14 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     setActive(next);
   }, []);
 
+  const dismissAll = useCallback(() => {
+    const pending = [activeRef.current, ...queueRef.current].filter((entry): entry is DialogRequest => entry !== null);
+    activeRef.current = null;
+    queueRef.current = [];
+    setActive(null);
+    for (const entry of pending) entry.resolve(entry.kind === 'confirm' ? false : null);
+  }, []);
+
   const controller = useMemo<DialogController>(() => ({
     alert: async (options) => { await request('alert', options); },
     confirm: async (options) => (await request('confirm', options)) === true,
@@ -172,7 +182,8 @@ export function DialogProvider({ children }: { children: ReactNode }) {
       const value = await request('prompt', options);
       return typeof value === 'string' ? value : null;
     },
-  }), [request]);
+    dismissAll,
+  }), [dismissAll, request]);
 
   return (
     <DialogContext.Provider value={controller}>

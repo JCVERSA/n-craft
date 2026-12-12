@@ -195,7 +195,7 @@ The panel listens on `0.0.0.0:<port>`. Both `ncraft` and the Node.js server use 
 
 An explicitly empty, non-decimal, or out-of-range `NCRAFT_PORT` is an error, not permission to fall back. Values must be decimal integers in `1–65535`. **The generic `PORT` is never used for the dashboard and is not overwritten.** If you previously set only `PORT` to host the panel on a custom port, set that value as `NCRAFT_PORT` instead. `ncraft start` passes only the dedicated resolved port to the child and checks that the managed process owns the listening socket and that `/api/health` returns HTTP 200 with both `ok: true` and `panelTokenConfigured: true`.
 
-In production, publish the panel behind TLS: interactive routes reject plain HTTP and session cookies are `Secure`. If a reverse proxy is used, set `PANEL_TRUST_PROXY` only for proxies you actually trust; set `PANEL_ORIGIN` if the exact public origin cannot be inferred. The frontend and API use the same origin.
+In production, publish the panel behind TLS: interactive routes reject plain HTTP and session cookies are `Secure`. If a reverse proxy is used, set `PANEL_TRUST_PROXY` to its explicit IP addresses/CIDRs and restrict direct access to the panel. Positive hop counts such as `1` are ignored because they do not identify the connecting peer; existing installations using them must configure trusted IPs before restarting, or HTTPS checks behind the proxy will fail closed. The trusted edge must strip and overwrite client-provided `X-Forwarded-Host` and `X-Forwarded-Proto` (not append them), and `PANEL_ORIGIN` should be set to the exact public browser origin. The frontend and API use the same origin.
 
 <details>
 <summary><strong>Railway — Auto Port Recovery and the Web Terminal</strong></summary>

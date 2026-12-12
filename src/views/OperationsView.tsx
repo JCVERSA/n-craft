@@ -5,6 +5,10 @@ import {
 } from 'lucide-react';
 import { useDialogs } from '../components/DialogProvider.tsx';
 import { NetherCard } from '../components/NetherCard.tsx';
+import { apiRequest as request, captureSessionGuard, isInterruptedRequest } from '../api/client.ts';
+import { parsePlayerList } from '../api/contracts.ts';
+import { createPanelUser as createPanelAccount, deletePanelUser as deletePanelAccount, listPanelUsers, updatePanelUserRole } from '../api/auth.ts';
+import { permissionsForSession } from '../api/permissions.ts';
 import type {
   AuditEvent, AuthStatus, ManagedPlayer, ManagedWorld, MonitoringSettings, NetworkProbeResult,
   PanelRole, PanelUserSummary, PersistentPanelState, RecoverySettings, RecoverySnapshot,
@@ -23,19 +27,6 @@ interface OperationsViewProps {
   monitoring: MonitoringSnapshot | null;
   refreshStatus: () => Promise<void>;
   onNotify: (tone: 'success' | 'warning' | 'error' | 'info', title: string, description: string) => void;
-}
-
-class OperationRequestError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
-}
-
-async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers);
-  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  const response = await fetch(url, { ...options, headers, credentials: 'same-origin', cache: 'no-store' });
-  const payload = await response.json().catch(() => ({})) as { error?: string } & T;
-  if (!response.ok) throw new OperationRequestError(payload.error || `Erreur HTTP ${response.status}.`, response.status);
-  return payload;
 }
 
 function humanBytes(value: number | null | undefined): string {
@@ -66,9 +57,7 @@ export function OperationsView({
   role, authStatus, worlds, state, system, snapshots, recovery, monitoring, refreshStatus, onNotify,
 }: OperationsViewProps) {
   const dialogs = useDialogs();
-  const canAdmin = role === 'owner' || role === 'admin';
-  const canOperate = role !== null && role !== 'viewer';
-  const isOwner = role === 'owner';
+  const { canAdmin, canOperate, isOwner } = permissionsForSession(authStatus);
   const [players, setPlayers] = useState<ManagedPlayer[]>([]);
   const [adminXuids, setAdminXuids] = useState<string[]>([]);
   const [adminDraft, setAdminDraft] = useState('');
@@ -123,7 +112,7 @@ export function OperationsView({
   }, [state?.activeConfig?.version, state?.activeConfig?.levelName, state?.activeConfig?.adminXuids]);
 
   const refreshRoster = useCallback(async () => {
-    const result = await request<{ players: ManagedPlayer[]; admins: string[] }>('/api/server/players');
+    const result = await request('/api/server/players', { parse: parsePlayerList });
     setPlayers(result.players);
     setAdminXuids(result.admins);
     setAdminDraft(result.admins.join('\n'));
@@ -133,8 +122,7 @@ export function OperationsView({
     setAuditEvents(result.events);
   }, []);
   const refreshUsers = useCallback(async () => {
-    const result = await request<{ users: PanelUserSummary[] }>('/api/auth/users');
-    setUsers(result.users);
+    setUsers(await listPanelUsers());
   }, []);
 
   useEffect(() => {
@@ -142,7 +130,7 @@ export function OperationsView({
     void Promise.allSettled([refreshRoster(), canAdmin ? refreshAudit() : Promise.resolve(), isOwner ? refreshUsers() : Promise.resolve()])
       .then((results) => {
         if (!alive) return;
-        const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+        const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected' && !isInterruptedRequest(result.reason));
         if (failure) onNotify('warning', 'Certaines données restent indisponibles', (failure.reason as Error)?.message || 'Réessaie dans un instant.');
       });
     return () => { alive = false; };
@@ -151,7 +139,7 @@ export function OperationsView({
   const run = async (key: string, action: () => Promise<void>) => {
     setBusy(key);
     try { await action(); }
-    catch (error) { onNotify('error', 'Opération impossible', (error as Error).message || 'Réessaie dans un instant.'); }
+    catch (error) { if (!isInterruptedRequest(error)) onNotify('error', 'Opération impossible', (error as Error).message || 'Réessaie dans un instant.'); }
     finally { setBusy(null); }
   };
 
@@ -162,7 +150,7 @@ export function OperationsView({
       if (source === 'local') setLocalProbe(result);
       else setTunnelProbe(result);
     } catch (error) {
-      onNotify('error', 'Test UDP impossible', (error as Error).message || 'Réessaie.');
+      if (!isInterruptedRequest(error)) onNotify('error', 'Test UDP impossible', (error as Error).message || 'Réessaie.');
     } finally { setProbeBusy(null); }
   };
 
@@ -193,6 +181,7 @@ export function OperationsView({
   };
 
   const restoreSnapshot = async (id: string) => {
+    const isCurrentSession = captureSessionGuard();
     const snapshot = worldSnapshots.find((candidate) => candidate.id === id);
     if (!snapshot || !selectedWorld) return;
     const confirmed = await dialogs.confirm({
@@ -203,7 +192,7 @@ export function OperationsView({
       confirmLabel: 'Restaurer ce snapshot',
       cancelLabel: 'Annuler',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isCurrentSession()) return;
     await run(`restore-${id}`, async () => {
       const result = await request<{ beforeRestore: { id: string } | null }>(`/api/server/snapshots/${encodeURIComponent(id)}/restore`, {
         method: 'POST', body: '{}',
@@ -217,6 +206,7 @@ export function OperationsView({
   };
 
   const deleteSnapshot = async (id: string) => {
+    const isCurrentSession = captureSessionGuard();
     const confirmed = await dialogs.confirm({
       eyebrow: 'SUPPRESSION D’ARCHIVE',
       title: 'Supprimer définitivement ce snapshot ?',
@@ -225,7 +215,7 @@ export function OperationsView({
       confirmLabel: 'Supprimer le snapshot',
       cancelLabel: 'Annuler',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isCurrentSession()) return;
     await run(`delete-${id}`, async () => {
       await request(`/api/server/snapshots/${encodeURIComponent(id)}`, { method: 'DELETE', body: '{}' });
       onNotify('success', 'Snapshot supprimé', 'Le dossier du monde courant n’a pas été modifié.');
@@ -275,9 +265,7 @@ export function OperationsView({
   const createPanelUser = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     await run('user-create', async () => {
-      await request('/api/auth/users', {
-        method: 'POST', body: JSON.stringify({ username: usernameDraft, password: passwordDraft, role: newRole }),
-      });
+      await createPanelAccount({ username: usernameDraft, password: passwordDraft, role: newRole });
       setUsernameDraft('');
       setPasswordDraft('');
       await refreshUsers();
@@ -288,7 +276,7 @@ export function OperationsView({
 
   const changePanelUserRole = async (user: PanelUserSummary, nextRole: Exclude<PanelRole, 'owner'>) => {
     await run(`role-${user.id}`, async () => {
-      await request(`/api/auth/users/${encodeURIComponent(user.id)}`, { method: 'PATCH', body: JSON.stringify({ role: nextRole }) });
+      await updatePanelUserRole(user.id, nextRole);
       await refreshUsers();
       await refreshAudit();
       onNotify('success', 'Rôle mis à jour', `${user.username} · ${nextRole}.`);
@@ -296,6 +284,7 @@ export function OperationsView({
   };
 
   const deletePanelUser = async (user: PanelUserSummary) => {
+    const isCurrentSession = captureSessionGuard();
     const confirmed = await dialogs.confirm({
       eyebrow: 'RÉVOCATION D’ACCÈS',
       title: `Supprimer le compte « ${user.username} » ?`,
@@ -304,9 +293,9 @@ export function OperationsView({
       confirmLabel: 'Supprimer et révoquer',
       cancelLabel: 'Annuler',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isCurrentSession()) return;
     await run(`user-${user.id}`, async () => {
-      await request(`/api/auth/users/${encodeURIComponent(user.id)}`, { method: 'DELETE', body: '{}' });
+      await deletePanelAccount(user.id);
       await refreshUsers();
       await refreshAudit();
       onNotify('success', 'Compte supprimé', `Les sessions de ${user.username} ont été révoquées.`);
@@ -366,7 +355,7 @@ export function OperationsView({
                     <small>ID {snapshot.id.slice(0, 8)}</small>
                   </div>
                   <div className="operations-inline-actions">
-                    {canOperate && (
+                    {canAdmin && (
                       <a className="nether-btn nether-btn--quiet nether-btn--tiny" href={`/api/server/snapshots/${encodeURIComponent(snapshot.id)}/download`} aria-label={`Télécharger snapshot du ${humanDate(snapshot.createdAt)}`}><Download size={15} /> Télécharger</a>
                     )}
                     <button type="button" className="nether-btn nether-btn--quiet nether-btn--tiny" disabled={!canAdmin || !serverStopped || pipelineBusy || busy !== null} onClick={() => void restoreSnapshot(snapshot.id)} title={!serverStopped ? 'Arrête Bedrock avant de restaurer' : 'La sauvegarde actuelle sera créée avant restauration'}><RotateCcw size={15} /> Restaurer</button>
@@ -390,7 +379,7 @@ export function OperationsView({
             </form>
           )}
           {!canOperate && <p className="operations-muted">Le rôle operator ou supérieur est requis pour créer un snapshot ; un admin est requis pour restaurer, supprimer et planifier.</p>}
-          {canOperate && !canAdmin && <p className="operations-muted">Operator peut créer et télécharger des snapshots. Admin est requis pour restaurer, supprimer et modifier la planification.</p>}
+          {canOperate && !canAdmin && <p className="operations-muted">Operator peut créer des snapshots. Leur téléchargement, restauration, suppression et planification sont réservés aux administrateurs : les archives peuvent contenir des identifiants de joueurs.</p>}
         </NetherCard>
 
         <NetherCard title="Joignabilité UDP / Bedrock" eyebrow="PING RAKNET" icon={Wifi} accent="portal">
@@ -453,9 +442,9 @@ export function OperationsView({
             {players.length === 0 ? <div className="operations-clear-state"><Users size={16} />Aucun joueur observé pour l’instant.</div> : players.slice(0, 30).map((player) => (
               <div className="operations-player-row" key={player.id}>
                 <span className={`operations-player-dot ${player.online ? 'is-online' : ''}`} aria-hidden="true" />
-                <div><strong>{player.name}</strong><span>{player.xuid ? `XUID ${player.xuid}` : 'XUID non fourni par le journal'}</span></div>
+                <div><strong>{player.name}</strong><span>{canAdmin ? player.xuid ? `XUID ${player.xuid}` : 'XUID non fourni par le journal' : 'XUID réservé aux administrateurs'}</span></div>
                 <small>{player.online ? 'En ligne' : `Vu ${humanDate(player.lastSeenAt)}`}</small>
-                {player.xuid && adminXuids.includes(player.xuid) && <span className="operations-role-badge">ADMIN BDS</span>}
+                {canAdmin && player.xuid && adminXuids.includes(player.xuid) && <span className="operations-role-badge">ADMIN BDS</span>}
               </div>
             ))}
           </div>
@@ -494,8 +483,8 @@ export function OperationsView({
 
         <NetherCard title="Diagnostic et journal d’activité" eyebrow="EXPORT PARTAGEABLE · REDACTÉ" icon={ShieldCheck} accent="soul" className="operations-card operations-card--wide">
           <div className="operations-diagnostic-actions">
-            <div><strong>Exporter le diagnostic</strong><span>JSON expurgé : aucun .env, mot de passe, token, XUID, seed, adresse de tunnel, commande console ou contenu de monde.</span></div>
-            <a className="nether-btn nether-btn--primary" href="/api/server/diagnostics/export"><Download size={16} /> Télécharger le diagnostic</a>
+            <div><strong>Exporter le diagnostic</strong><span>JSON sans journaux ni textes libres. Les métriques et dates restent sensibles : vérifie le fichier avant de le partager.</span></div>
+            {canAdmin ? <a className="nether-btn nether-btn--primary" href="/api/server/diagnostics/export"><Download size={16} /> Télécharger le diagnostic</a> : <span>Export réservé aux administrateurs.</span>}
           </div>
           {canAdmin && <div className="operations-audit-list" aria-label="Journal des activités">
             <h3>Activité récente <button type="button" className="nether-btn nether-btn--quiet nether-btn--tiny" disabled={busy !== null} onClick={() => void run('audit-refresh', refreshAudit)}><RefreshCw size={14} /> Actualiser</button></h3>

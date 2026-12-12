@@ -311,7 +311,7 @@ export function WorldsPanel({
                     <button type="button" className="nether-btn nether-btn--quiet nether-btn--tiny" onClick={() => onChooseWorld(world, true)} disabled={configurationLocked || !world.version || world.status === 'missing' || world.status === 'unsafe'}>
                       <Pencil size={14} /> Modifier les options
                     </button>
-                    {canOperate && (
+                    {canAdmin && (
                       <button type="button" className="nether-btn nether-btn--quiet nether-btn--tiny" onClick={() => onExportWorld(world)} disabled={configurationLocked || world.status !== 'ready'}>
                         <Download size={14} /> Exporter
                       </button>

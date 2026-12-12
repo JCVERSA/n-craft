@@ -125,7 +125,7 @@ async function assertNoSymlinkInPath(directory: string): Promise<void> {
       if (error.code === 'ENOENT') return null;
       throw error;
     });
-    if (info?.isSymbolicLink()) throw new WorldManagerError(`Opération refusée : le chemin ${current} contient un lien symbolique.`, 409);
+    if (info?.isSymbolicLink()) throw new WorldManagerError('Opération refusée : le stockage contient un lien symbolique.', 409);
     const parent = path.dirname(current);
     if (parent === current) return;
     current = parent;

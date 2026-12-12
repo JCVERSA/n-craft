@@ -27,6 +27,11 @@ import { NebulaBrandMark } from '../components/NebulaBrandMark.tsx';
 import { NetherAmbientBackground } from '../components/NetherAmbientBackground.tsx';
 import { LiveDashboardShell, type LivePreferences } from '../components/LiveDashboardShell.tsx';
 import SwipeToast from '../components/SwipeToast.jsx';
+import { login as loginToPanel, logout as logoutFromPanel, restoreSession } from '../api/auth.ts';
+import { advanceSessionEpoch, captureSessionGuard, isInterruptedRequest, onSessionUnauthorized } from '../api/client.ts';
+import { consoleWebSocketUrl, parseConsoleMessage } from '../api/console.ts';
+import { parseStatusResponse, parseVersionList, parseWorld, parseWorldList } from '../api/contracts.ts';
+import { permissionsForSession } from '../api/permissions.ts';
 import type {
   AuthStatus,
   ChatbotSnapshot,
@@ -101,8 +106,12 @@ export function LivePanelView() {
     try { window.localStorage.setItem('ncraft-live-preferences', JSON.stringify(preferences)); } catch { /* Optional browser preference. */ }
   }, [preferences]);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const authStatusRef = useRef<AuthStatus | null>(null);
   const [authenticated, setAuthenticated] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authRetry, setAuthRetry] = useState(0);
+  const panelRole: PanelRole | null = authStatus?.authenticated ? authStatus.role : null;
+  const { canOperate, canAdmin } = permissionsForSession(authStatus);
   const [activeSection, setActiveSection] = useState<PanelTabId>(initialPanelTab);
   const previousActiveSectionRef = useRef(activeSection);
   const animatePanelEntry = previousActiveSectionRef.current !== activeSection;
@@ -125,6 +134,10 @@ export function LivePanelView() {
   const dismissPanelToast = useCallback((id: number) => {
     setPanelToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
+
+  const notifyPanel = useCallback((tone: PanelToastTone, title: string, description: string) => {
+    pushPanelToast({ tone, title, description });
+  }, [pushPanelToast]);
 
   const switchPanel = useCallback((nextTab: PanelTabId) => {
     setActiveSection(nextTab);
@@ -192,6 +205,67 @@ export function LivePanelView() {
   const worldImportInputRef = useRef<HTMLInputElement>(null);
   const worldPackInputRef = useRef<HTMLInputElement>(null);
 
+  const clearPrivatePanelData = useCallback(() => {
+    dialogs.dismissAll();
+    setStatus(null);
+    setWorlds([]);
+    setVersions([]);
+    setWorldPacks([]);
+    setWorldPackLoading(false);
+    setSelectedWorldId(null);
+    setWorldEditId(null);
+    setPackWorldId('');
+    setWorldImportFile(null);
+    setWorldImportName('');
+    setWorldImportVersion('');
+    setWorldPackFile(null);
+    setNewWorldName('Nouveau monde');
+    setRenameWorldId(null);
+    setRenameWorldValue('');
+    setAssignWorldVersion({});
+    setWorldSwipeNonce({});
+    setWorldBusyId(null);
+    setBusyAction(null);
+    setChatbotBusy(false);
+    setChatbotFeedback('');
+    setConsoleLogs([]);
+    setConsoleConnected(false);
+    setCommand('');
+    setConsoleError('');
+    setFormError('');
+    setWorldManagerError('');
+    setNotice('');
+    setPanelToasts([]);
+    setConfiguration(defaultConfiguration);
+    configTouchedRef.current = false;
+  }, [dialogs]);
+
+  const applySession = useCallback((next: AuthStatus) => {
+    const previous = authStatusRef.current;
+    if (previous?.authenticated && (!next.authenticated || previous.role !== next.role || previous.username !== next.username)) {
+      advanceSessionEpoch();
+      clearPrivatePanelData();
+      if (!next.authenticated) setLoginError('La session a expiré. Connecte-toi à nouveau.');
+    }
+    authStatusRef.current = next;
+    setAuthStatus(next);
+    setAuthenticated(next.authenticated);
+  }, [clearPrivatePanelData]);
+
+  const expireSession = useCallback(() => {
+    advanceSessionEpoch();
+    const previous = authStatusRef.current;
+    const next = previous ? { ...previous, authenticated: false, role: null, username: null } : null;
+    authStatusRef.current = next;
+    setAuthStatus(next);
+    setAuthenticated(false);
+    setToken('');
+    setLoginError('La session a expiré. Connecte-toi à nouveau.');
+    clearPrivatePanelData();
+  }, [clearPrivatePanelData]);
+
+  useEffect(() => onSessionUnauthorized(expireSession), [expireSession]);
+
   const tunnelProvider = status?.tunnelProvider ?? 'portwarp';
   const activeConfig = status?.state.activeConfig;
   const isExistingDeployment = Boolean(activeConfig);
@@ -227,16 +301,14 @@ export function LivePanelView() {
 
   const refreshWorlds = useCallback(async () => {
     try {
-      const result = await apiRequest<{ worlds: ManagedWorld[] }>('/api/server/worlds');
+      const result = await apiRequest('/api/server/worlds', { parse: parseWorldList });
       setWorlds(result.worlds);
       return result.worlds;
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        setAuthenticated(false);
-        setStatus(null);
-      } else {
-        setWorldManagerError((error as Error).message);
-      }
+      // Do not let a caller continue with an old privileged payload after a
+      // logout or role change merely because a refresh was cancelled.
+      if (isInterruptedRequest(error)) throw error;
+      setWorldManagerError((error as Error).message);
       return [];
     }
   }, []);
@@ -247,21 +319,17 @@ export function LivePanelView() {
 
   const refreshStatus = useCallback(async (forceConfiguration = false) => {
     try {
-      const next = await apiRequest<StatusResponse>('/api/server/status');
+      const next = await apiRequest('/api/server/status', { parse: parseStatusResponse });
       applyStatus(next);
       const nextActiveConfig = next.state.activeConfig;
       if (nextActiveConfig && (!configTouchedRef.current || forceConfiguration)) {
         applyConfigurationIfChanged(nextActiveConfig);
       }
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        setAuthenticated(false);
-        setStatus(null);
-      } else {
-        // Do not keep presenting stale server/tunnel state as live on failure.
-        setStatus(null);
-        setNotice((error as Error).message);
-      }
+      if (isInterruptedRequest(error)) throw error;
+      // Do not keep presenting stale server/tunnel state as live on failure.
+      setStatus(null);
+      setNotice((error as Error).message);
     }
   }, [applyConfigurationIfChanged, applyStatus]);
 
@@ -279,10 +347,9 @@ export function LivePanelView() {
       })
       .catch((error) => {
         if (cancelled) return;
-        if (error instanceof ApiError && error.status === 401) {
-          setAuthenticated(false);
-          setStatus(null);
-        } else setWorldManagerError((error as Error).message);
+        if (!(error instanceof ApiError && (error.status === 401 || error.kind === 'aborted'))) {
+          setWorldManagerError((error as Error).message);
+        }
       })
       .finally(() => {
         if (!cancelled) setWorldPackLoading(false);
@@ -308,20 +375,35 @@ export function LivePanelView() {
 
   useEffect(() => {
     let alive = true;
-    void apiRequest<AuthStatus>('/api/auth/status')
-      .then((result) => {
-        if (!alive) return;
-        setAuthStatus(result);
-        setAuthenticated(result.authenticated);
-      })
-      .catch((error) => {
-        if (alive) setLoginError((error as Error).message);
-      })
-      .finally(() => {
-        if (alive) setAuthLoading(false);
+    const controller = new AbortController();
+    void restoreSession(controller.signal)
+      .then((result) => { if (alive) { applySession(result); setLoginError(''); } })
+      .catch((error) => { if (alive) { setAuthStatus(null); setLoginError((error as Error).message); } })
+      .finally(() => { if (alive) setAuthLoading(false); });
+    return () => { alive = false; controller.abort(); };
+  }, [applySession, authRetry]);
+
+  useEffect(() => {
+    if (!authenticated) return undefined;
+    let cancelled = false;
+    const refreshSession = () => {
+      if (document.visibilityState !== 'visible') return;
+      void restoreSession().then((next) => {
+        if (!cancelled) applySession(next);
+      }).catch((error) => {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 401) expireSession();
+        else if (!(error instanceof ApiError && error.kind === 'aborted')) setNotice('Session temporairement invérifiable ; vérifie la connexion.');
       });
-    return () => { alive = false; };
-  }, []);
+    };
+    const timer = window.setInterval(refreshSession, 30_000);
+    document.addEventListener('visibilitychange', refreshSession);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshSession);
+    };
+  }, [authenticated, applySession, expireSession]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -353,9 +435,9 @@ export function LivePanelView() {
       if (!initialFetchStarted) {
         initialFetchStarted = true;
         void Promise.all([
-          apiRequest<{ versions: PublicVersion[] }>('/api/server/versions'),
-          apiRequest<StatusResponse>('/api/server/status'),
-          apiRequest<{ worlds: ManagedWorld[] }>('/api/server/worlds'),
+          apiRequest('/api/server/versions', { parse: parseVersionList }),
+          apiRequest('/api/server/status', { parse: parseStatusResponse }),
+          apiRequest('/api/server/worlds', { parse: parseWorldList }),
         ]).then(([catalog, nextStatus, worldResult]) => {
           if (cancelled) return;
           setVersions(catalog.versions);
@@ -374,13 +456,12 @@ export function LivePanelView() {
           setWorldImportVersion(currentConfig?.version ?? catalog.versions[0]?.version ?? '');
         }).catch((error) => {
           if (cancelled) return;
-          if (error instanceof ApiError && error.status === 401) setAuthenticated(false);
-          else setNotice((error as Error).message);
+          if (!(error instanceof ApiError && (error.status === 401 || error.kind === 'aborted'))) setNotice((error as Error).message);
         });
       } else {
-        void refreshStatus();
+        void refreshStatus().catch(() => undefined);
       }
-      interval = window.setInterval(() => { void refreshStatus(); }, 2500);
+      interval = window.setInterval(() => { void refreshStatus().catch(() => undefined); }, 2500);
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') startPolling();
@@ -393,7 +474,7 @@ export function LivePanelView() {
       stopPolling();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [authenticated, applyConfigurationIfChanged, applyStatus, refreshStatus]);
+  }, [authenticated, panelRole, authStatus?.username, applyConfigurationIfChanged, applyStatus, refreshStatus]);
 
   useEffect(() => {
     if (!authenticated || activeSection !== 'console') return undefined;
@@ -433,8 +514,7 @@ export function LivePanelView() {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = undefined;
       }
-      const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const socket = new WebSocket(`${scheme}//${window.location.host}/api/server/console`);
+      const socket = new WebSocket(consoleWebSocketUrl(window.location));
       currentSocket = socket;
       socketRef.current = socket;
       socket.onopen = () => {
@@ -446,22 +526,16 @@ export function LivePanelView() {
       socket.onmessage = (event) => {
         if (disposed || currentSocket !== socket) return;
         try {
-          const message = JSON.parse(String(event.data)) as {
-            type?: string;
-            line?: ConsoleLog;
-            lines?: ConsoleLog[];
-            error?: string;
-            state?: PersistentPanelState;
-          };
-          if (message.type === 'snapshot' && Array.isArray(message.lines)) {
+          const message = parseConsoleMessage(JSON.parse(String(event.data)) as unknown);
+          if (message.type === 'snapshot') {
             const nextLines = message.lines.slice(-500);
             setConsoleLogs((current) => haveSameConsoleLogIds(current, nextLines) ? current : nextLines);
-            if (message.state) applyPanelState(message.state);
-          } else if (message.type === 'line' && message.line) {
-            queueConsoleLine(message.line);
-          } else if (message.type === 'state' && message.state) {
             applyPanelState(message.state);
-          } else if (message.type === 'error' && message.error) {
+          } else if (message.type === 'line') {
+            queueConsoleLine(message.line);
+          } else if (message.type === 'state') {
+            applyPanelState(message.state);
+          } else if (message.type === 'error') {
             setConsoleError(message.error);
           }
         } catch {
@@ -475,9 +549,13 @@ export function LivePanelView() {
         setConsoleConnected(false);
         flushPendingLines();
         if (event.code === 4401) {
-          setAuthenticated(false);
-          setStatus(null);
+          expireSession();
           return;
+        }
+        if (event.code === 4403) {
+          void restoreSession().then((next) => { if (!disposed) applySession(next); }).catch((error) => {
+            if (!disposed && !isInterruptedRequest(error)) setConsoleError('Permissions de session invérifiables.');
+          });
         }
         if (!disposed && document.visibilityState === 'visible') {
           reconnectTimer = window.setTimeout(() => {
@@ -517,7 +595,7 @@ export function LivePanelView() {
       socket?.close();
       setConsoleConnected(false);
     };
-  }, [authenticated, activeSection, applyPanelState]);
+  }, [authenticated, activeSection, panelRole, authStatus?.username, applyPanelState, applySession, expireSession]);
 
   useEffect(() => {
     const viewport = logViewportRef.current;
@@ -531,7 +609,7 @@ export function LivePanelView() {
   }, [versions, configuration.version, status?.state.activeConfig]);
 
   useEffect(() => {
-    if (authenticated && status?.state.server.status === 'running') void refreshWorlds();
+    if (authenticated && status?.state.server.status === 'running') void refreshWorlds().catch(() => undefined);
   }, [authenticated, status?.state.server.status, refreshWorlds]);
 
   const markConfigTouched = () => {
@@ -583,23 +661,14 @@ export function LivePanelView() {
     setLoginBusy(true);
     setLoginError('');
     try {
-      const result = await apiRequest<AuthStatus>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify(loginUsername.trim()
-          ? { username: loginUsername.trim(), password: token }
-          : { token }),
-      });
+      const result = await loginToPanel(loginUsername.trim()
+        ? { kind: 'account', username: loginUsername.trim(), password: token }
+        : { kind: 'owner', token });
       setToken('');
       setLoginUsername('');
       setShowToken(false);
-      setAuthenticated(true);
-      setAuthStatus((current) => current ? {
-        ...current,
-        configured: true,
-        authenticated: true,
-        role: result.role,
-        username: result.username,
-      } : result);
+      clearPrivatePanelData();
+      applySession(result);
     } catch (error) {
       setLoginError((error as Error).message);
       setToken('');
@@ -610,21 +679,23 @@ export function LivePanelView() {
   };
 
   const handleLogout = async () => {
+    const isCurrentSession = captureSessionGuard();
     setBusyAction('logout');
     try {
-      await apiRequest<{ authenticated: boolean }>('/api/auth/logout', { method: 'POST', body: '{}' });
-      setAuthenticated(false);
-      setAuthStatus((current) => current ? { ...current, authenticated: false, role: null, username: null } : current);
-      setStatus(null);
-      setConsoleLogs([]);
+      await logoutFromPanel();
+      const current = authStatusRef.current;
+      if (current) applySession({ ...current, authenticated: false, role: null, username: null });
+      else clearPrivatePanelData();
+      setLoginError('');
     } catch (error) {
-      setNotice((error as Error).message);
+      if (!isInterruptedRequest(error)) setNotice((error as Error).message);
     } finally {
-      setBusyAction(null);
+      if (isCurrentSession()) setBusyAction(null);
     }
   };
 
   const handleDeploy = async (event: FormEvent<HTMLFormElement>) => {
+    const isCurrentSession = captureSessionGuard();
     event.preventDefault();
     setFormError('');
     setNotice('');
@@ -634,7 +705,7 @@ export function LivePanelView() {
       setFormError('Arrête Bedrock avant de modifier la configuration ou la version.');
       return;
     }
-    if (!isValidForm(configuration)) {
+    if (!isValidForm(configuration, !canAdmin)) {
       setFormError('Complète les champs requis, fournis 1 à 3 XUID numériques uniques et confirme l’EULA.');
       return;
     }
@@ -680,7 +751,7 @@ export function LivePanelView() {
       confirmLabel: versionOperation ? 'Déployer & démarrer' : 'Démarrer le monde',
       cancelLabel: 'Annuler',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isCurrentSession()) return;
 
     setBusyAction('deploy');
     try {
@@ -699,13 +770,14 @@ export function LivePanelView() {
       setNotice('Opération acceptée. Suis le démarrage du monde et l’état du serveur dans le tableau de bord.');
       await Promise.all([refreshStatus(true), refreshWorlds()]);
     } catch (error) {
-      setFormError((error as Error).message);
+      if (!isInterruptedRequest(error)) setFormError((error as Error).message);
     } finally {
-      setBusyAction(null);
+      if (isCurrentSession()) setBusyAction(null);
     }
   };
 
   const handleSaveConfiguration = async () => {
+    const isCurrentSession = captureSessionGuard();
     setFormError('');
     setNotice('');
     const currentConfig = status?.state.activeConfig;
@@ -722,7 +794,7 @@ export function LivePanelView() {
       return;
     }
     if (!hasConfigurationSettingsChanged(currentConfig, configuration)) return;
-    if (!isValidForm(configuration)) {
+    if (!isValidForm(configuration, !canAdmin)) {
       setFormError('Vérifie les champs requis, les XUID uniques et la confirmation de l’EULA.');
       return;
     }
@@ -736,7 +808,7 @@ export function LivePanelView() {
         confirmLabel: 'Enregistrer les réglages',
         cancelLabel: 'Revenir aux réglages',
       });
-      if (!confirmed) return;
+      if (!confirmed || !isCurrentSession()) return;
     }
 
     setBusyAction('save-config');
@@ -750,13 +822,14 @@ export function LivePanelView() {
       setNotice('Réglages enregistrés. Bedrock reste arrêté; tu peux le démarrer quand tu veux. Le tunnel reste actif.');
       await Promise.all([refreshStatus(true), refreshWorlds()]);
     } catch (error) {
-      setFormError((error as Error).message);
+      if (!isInterruptedRequest(error)) setFormError((error as Error).message);
     } finally {
-      setBusyAction(null);
+      if (isCurrentSession()) setBusyAction(null);
     }
   };
 
   const handleSaveWorldSettings = async () => {
+    const isCurrentSession = captureSessionGuard();
     const world = worldEditId ? worlds.find((candidate) => candidate.id === worldEditId) : undefined;
     if (!world || !world.version) {
       setWorldManagerError('Choisis un monde attribué à une version BDS avant de modifier ses options.');
@@ -766,7 +839,7 @@ export function LivePanelView() {
       setWorldManagerError('Arrête Bedrock avant de modifier les options d’un monde.');
       return;
     }
-    if (!isValidForm(configuration)) {
+    if (!isValidForm(configuration, !canAdmin)) {
       setWorldManagerError('Vérifie les options, les XUID administrateur et l’acceptation de l’EULA.');
       return;
     }
@@ -796,13 +869,14 @@ export function LivePanelView() {
       });
       await Promise.all([refreshWorlds(), ...(editsActiveWorld ? [refreshStatus(true)] : [])]);
     } catch (error) {
-      setWorldManagerError((error as Error).message);
+      if (!isInterruptedRequest(error)) setWorldManagerError((error as Error).message);
     } finally {
-      setWorldBusyId(null);
+      if (isCurrentSession()) setWorldBusyId(null);
     }
   };
 
   const handleRenameWorld = async (world: ManagedWorld) => {
+    const isCurrentSession = captureSessionGuard();
     setWorldBusyId(world.id);
     setWorldManagerError('');
     try {
@@ -815,13 +889,14 @@ export function LivePanelView() {
       pushPanelToast({ tone: 'success', title: 'Monde renommé', description: 'Le dossier et les données n’ont pas été déplacés.' });
       await refreshWorlds();
     } catch (error) {
-      setWorldManagerError((error as Error).message);
+      if (!isInterruptedRequest(error)) setWorldManagerError((error as Error).message);
     } finally {
-      setWorldBusyId(null);
+      if (isCurrentSession()) setWorldBusyId(null);
     }
   };
 
   const handleAssignWorld = async (world: ManagedWorld) => {
+    const isCurrentSession = captureSessionGuard();
     const version = assignWorldVersion[world.id] ?? '';
     if (!version) {
       setWorldManagerError('Choisis la version BDS exacte de ce monde.');
@@ -837,13 +912,14 @@ export function LivePanelView() {
       pushPanelToast({ tone: 'success', title: 'Version associée', description: `BDS ${version} est liée à ce monde et ne sera pas modifiée automatiquement.` });
       await refreshWorlds();
     } catch (error) {
-      setWorldManagerError((error as Error).message);
+      if (!isInterruptedRequest(error)) setWorldManagerError((error as Error).message);
     } finally {
-      setWorldBusyId(null);
+      if (isCurrentSession()) setWorldBusyId(null);
     }
   };
 
   const handleDeleteWorld = async (world: ManagedWorld): Promise<boolean> => {
+    const isCurrentSession = captureSessionGuard();
     const typedName = await dialogs.prompt({
       title: `Supprimer « ${world.name} » ?`,
       message: 'La suppression définitive de ce monde effacera ses chunks. Cette action est irréversible. Pour éviter une suppression accidentelle, saisis son nom exact ci-dessous.',
@@ -856,7 +932,7 @@ export function LivePanelView() {
       confirmLabel: 'Supprimer définitivement',
       cancelLabel: 'Conserver le monde',
     });
-    if (typedName === null) return false;
+    if (typedName === null || !isCurrentSession()) return false;
     if (typedName !== world.name) {
       setWorldManagerError('Suppression annulée : le nom saisi ne correspond pas exactement.');
       return false;
@@ -876,14 +952,15 @@ export function LivePanelView() {
       await Promise.all([refreshWorlds(), refreshStatus(true)]);
       return true;
     } catch (error) {
-      setWorldManagerError((error as Error).message);
+      if (!isInterruptedRequest(error)) setWorldManagerError((error as Error).message);
       return false;
     } finally {
-      setWorldBusyId(null);
+      if (isCurrentSession()) setWorldBusyId(null);
     }
   };
 
   const handleImportWorld = async () => {
+    const isCurrentSession = captureSessionGuard();
     if (!worldImportFile || !worldImportVersion) {
       setWorldManagerError('Choisis une archive .mcworld ou .zip et sa version BDS cible.');
       return;
@@ -897,15 +974,13 @@ export function LivePanelView() {
     setWorldBusyId('import');
     setWorldManagerError('');
     try {
-      const response = await fetch(`/api/server/worlds/import?${query.toString()}`, {
+      const payload = await apiRequest<{ world: ManagedWorld }>(`/api/server/worlds/import?${query.toString()}`, {
         method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
         headers: { 'Content-Type': worldImportFile.type || 'application/octet-stream' },
         body: worldImportFile,
+        timeoutMs: null,
+        parse: (value) => ({ world: parseWorld((value as { world?: unknown } | null)?.world) }),
       });
-      const payload = await response.json().catch(() => ({})) as { world?: ManagedWorld; error?: string };
-      if (!response.ok || !payload.world) throw new ApiError(payload.error || `Erreur HTTP ${response.status}.`, response.status);
       setWorldImportFile(null);
       setWorldImportName('');
       if (worldImportInputRef.current) worldImportInputRef.current.value = '';
@@ -914,13 +989,14 @@ export function LivePanelView() {
       pushPanelToast({ tone: 'success', title: 'Import terminé', description: `« ${imported.name} » a été ajouté sans remplacer aucun autre monde.` });
       if (imported.status === 'ready') chooseWorld(imported, false);
     } catch (error) {
-      setWorldManagerError((error as Error).message);
+      if (!isInterruptedRequest(error)) setWorldManagerError((error as Error).message);
     } finally {
-      setWorldBusyId(null);
+      if (isCurrentSession()) setWorldBusyId(null);
     }
   };
 
   const handleImportPack = async () => {
+    const isCurrentSession = captureSessionGuard();
     if (!worldPackFile) {
       setWorldManagerError('Choisis un fichier .mcpack ou une archive ZIP contenant un seul pack.');
       return;
@@ -929,15 +1005,17 @@ export function LivePanelView() {
     setWorldBusyId('pack-import');
     setWorldManagerError('');
     try {
-      const response = await fetch(`/api/server/packs/import?${query.toString()}`, {
+      const payload = await apiRequest<{ pack: ManagedBedrockPack }>(`/api/server/packs/import?${query.toString()}`, {
         method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: worldPackFile,
+        timeoutMs: null,
+        parse: (value) => {
+          const pack = (value as { pack?: ManagedBedrockPack } | null)?.pack;
+          if (!pack || typeof pack.uuid !== 'string' || typeof pack.name !== 'string') throw new Error('Invalid pack.');
+          return { pack };
+        },
       });
-      const payload = await response.json().catch(() => ({})) as { pack?: ManagedBedrockPack; error?: string };
-      if (!response.ok || !payload.pack) throw new ApiError(payload.error || `Erreur HTTP ${response.status}.`, response.status);
       setWorldPackFile(null);
       if (worldPackInputRef.current) worldPackInputRef.current.value = '';
       if (packWorldId) {
@@ -950,13 +1028,14 @@ export function LivePanelView() {
         description: `« ${payload.pack.name} » est installé sans écraser de pack existant. ${packWorldId ? 'Active-le pour le monde choisi.' : 'Sélectionne un monde prêt pour l’activer.'}`,
       });
     } catch (error) {
-      setWorldManagerError((error as Error).message);
+      if (!isInterruptedRequest(error)) setWorldManagerError((error as Error).message);
     } finally {
-      setWorldBusyId(null);
+      if (isCurrentSession()) setWorldBusyId(null);
     }
   };
 
   const handleTogglePack = async (pack: ManagedBedrockPack) => {
+    const isCurrentSession = captureSessionGuard();
     if (!packWorldId) return;
     setWorldBusyId(`pack-${pack.uuid}`);
     setWorldManagerError('');
@@ -972,9 +1051,9 @@ export function LivePanelView() {
         description: `« ${pack.name} » a été ${pack.active ? 'retiré de' : 'ajouté à'} la liste de packs de ce monde.`,
       });
     } catch (error) {
-      setWorldManagerError((error as Error).message);
+      if (!isInterruptedRequest(error)) setWorldManagerError((error as Error).message);
     } finally {
-      setWorldBusyId(null);
+      if (isCurrentSession()) setWorldBusyId(null);
     }
   };
 
@@ -986,6 +1065,7 @@ export function LivePanelView() {
   };
 
   const handlePlayitSetup = async () => {
+    const isCurrentSession = captureSessionGuard();
     setBusyAction('playit');
     setNotice('');
     try {
@@ -993,14 +1073,17 @@ export function LivePanelView() {
       setNotice('Le setup Playit est lancé. Le lien de claim apparaîtra ici dès qu’il sera prêt.');
       await refreshStatus();
     } catch (error) {
-      setNotice((error as Error).message);
-      await refreshStatus();
+      if (!isInterruptedRequest(error)) {
+        setNotice((error as Error).message);
+        await refreshStatus().catch(() => undefined);
+      }
     } finally {
-      setBusyAction(null);
+      if (isCurrentSession()) setBusyAction(null);
     }
   };
 
   const handlePortwarpRetry = async () => {
+    const isCurrentSession = captureSessionGuard();
     setBusyAction('portwarp');
     setNotice('');
     try {
@@ -1008,10 +1091,12 @@ export function LivePanelView() {
       setNotice('Vérification Portwarp relancée. Le code d’autorisation, s’il est nécessaire, apparaîtra ici sans être enregistré.');
       await refreshStatus();
     } catch (error) {
-      setNotice((error as Error).message);
-      await refreshStatus();
+      if (!isInterruptedRequest(error)) {
+        setNotice((error as Error).message);
+        await refreshStatus().catch(() => undefined);
+      }
     } finally {
-      setBusyAction(null);
+      if (isCurrentSession()) setBusyAction(null);
     }
   };
 
@@ -1020,6 +1105,7 @@ export function LivePanelView() {
   };
 
   const handleChatbotLink = async () => {
+    const isCurrentSession = captureSessionGuard();
     const confirmed = await dialogs.confirm({
       title: 'Lier le compte Bedrock dédié ?',
       message: 'N-Craft va démarrer une connexion Bedrock avec un compte Microsoft dédié. Si un code appareil est demandé, tu l’approuveras toi-même sur le site Microsoft officiel. Le compte ne doit pas être opérateur et occupera un emplacement joueur. Aucun mot de passe ne sera demandé à N-Craft.',
@@ -1028,7 +1114,7 @@ export function LivePanelView() {
       confirmLabel: 'Continuer vers Microsoft',
       cancelLabel: 'Pas maintenant',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isCurrentSession()) return;
     setChatbotBusy(true);
     setChatbotFeedback('');
     try {
@@ -1039,14 +1125,17 @@ export function LivePanelView() {
       updateChatbotSnapshot(result.chatbot);
       setChatbotFeedback('Connexion lancée après confirmation. Aucun mot de passe n’est demandé à N-Craft.');
     } catch (error) {
-      setChatbotFeedback((error as Error).message);
-      await refreshStatus();
+      if (!isInterruptedRequest(error)) {
+        setChatbotFeedback((error as Error).message);
+        await refreshStatus().catch(() => undefined);
+      }
     } finally {
-      setChatbotBusy(false);
+      if (isCurrentSession()) setChatbotBusy(false);
     }
   };
 
   const handleChatbotCancel = async () => {
+    const isCurrentSession = captureSessionGuard();
     setChatbotBusy(true);
     setChatbotFeedback('');
     try {
@@ -1057,13 +1146,14 @@ export function LivePanelView() {
       updateChatbotSnapshot(result.chatbot);
       setChatbotFeedback('Flux Microsoft annulé.');
     } catch (error) {
-      setChatbotFeedback((error as Error).message);
+      if (!isInterruptedRequest(error)) setChatbotFeedback((error as Error).message);
     } finally {
-      setChatbotBusy(false);
+      if (isCurrentSession()) setChatbotBusy(false);
     }
   };
 
   const handleChatbotUnlink = async () => {
+    const isCurrentSession = captureSessionGuard();
     const confirmation = await dialogs.prompt({
       title: 'Délier le compte dédié ?',
       message: 'Le profil Bedrock sera délié et son cache OAuth privé supprimé définitivement de DATA_DIR. Cette action ne peut pas être annulée.',
@@ -1076,6 +1166,7 @@ export function LivePanelView() {
       confirmLabel: 'Délier et supprimer',
       cancelLabel: 'Annuler',
     });
+    if (!isCurrentSession()) return;
     if (confirmation !== 'SUPPRIMER') {
       setChatbotFeedback('Suppression annulée.');
       return;
@@ -1091,13 +1182,14 @@ export function LivePanelView() {
       setChatbotFeedback('Profil Bedrock et jetons OAuth supprimés.');
       pushPanelToast({ tone: 'success', title: 'Compte délié', description: 'Le profil Bedrock et son cache OAuth privé ont été supprimés.' });
     } catch (error) {
-      setChatbotFeedback((error as Error).message);
+      if (!isInterruptedRequest(error)) setChatbotFeedback((error as Error).message);
     } finally {
-      setChatbotBusy(false);
+      if (isCurrentSession()) setChatbotBusy(false);
     }
   };
 
   const handleStart = async () => {
+    const isCurrentSession = captureSessionGuard();
     setBusyAction('start');
     setNotice('');
     setFormError('');
@@ -1106,13 +1198,14 @@ export function LivePanelView() {
       setNotice('Démarrage accepté. Le monde existant est conservé ; suis l’état et les logs dans le dashboard.');
       await refreshStatus();
     } catch (error) {
-      setNotice((error as Error).message);
+      if (!isInterruptedRequest(error)) setNotice((error as Error).message);
     } finally {
-      setBusyAction(null);
+      if (isCurrentSession()) setBusyAction(null);
     }
   };
 
   const handleStop = async () => {
+    const isCurrentSession = captureSessionGuard();
     const confirmed = await dialogs.confirm({
       title: 'Arrêter le serveur Bedrock ?',
       message: `Seul bedrock_server sera arrêté. Le tunnel ${tunnelProvider} restera en fonctionnement et le monde sera conservé.`,
@@ -1121,16 +1214,16 @@ export function LivePanelView() {
       confirmLabel: 'Arrêter Bedrock',
       cancelLabel: 'Garder le serveur en ligne',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isCurrentSession()) return;
     setBusyAction('stop');
     setNotice('');
     try {
       await apiRequest('/api/server/stop', { method: 'POST', body: '{}' });
       await refreshStatus();
     } catch (error) {
-      setNotice((error as Error).message);
+      if (!isInterruptedRequest(error)) setNotice((error as Error).message);
     } finally {
-      setBusyAction(null);
+      if (isCurrentSession()) setBusyAction(null);
     }
   };
 
@@ -1206,6 +1299,7 @@ export function LivePanelView() {
         onToggleShowToken={() => setShowToken((visible) => !visible)}
         loginBusy={loginBusy}
         loginError={loginError}
+        onRetryAuth={() => { setLoginError(''); setAuthLoading(true); setAuthRetry((value) => value + 1); }}
         onSubmit={(event) => { void handleLogin(event); }}
       />
     );
@@ -1223,9 +1317,6 @@ export function LivePanelView() {
   const system = status?.system;
   const pipeline = status?.state.pipeline;
   const scheduler = status?.scheduler;
-  const panelRole: PanelRole | null = authStatus?.role ?? null;
-  const canOperate = panelRole === 'owner' || panelRole === 'admin' || panelRole === 'operator';
-  const canAdmin = panelRole === 'owner' || panelRole === 'admin';
   const activeWorld = activeConfig
     ? worlds.find((world) => world.version === activeConfig.version && world.folder === activeConfig.levelName)
     : undefined;
@@ -1259,7 +1350,7 @@ export function LivePanelView() {
     ? !selectedWorld || selectedWorld.status !== 'ready' || selectedWorld.version !== configuration.version
     : !newWorldName.trim();
   const configurationActionDisabled = configurationLocked
-    || !isValidForm(configuration)
+    || !isValidForm(configuration, !canAdmin)
     || (isEditingWorldSettings
       ? !editingWorld?.version || !hasEditedWorldSettings
       : operationNeedsDeploy
@@ -1441,7 +1532,7 @@ export function LivePanelView() {
                 onRemoveAdminField={removeAdminField}
                 onCopy={handleCopy}
               />
-              <AdvancedBedrockControls canOperate={canOperate} locked={configurationLocked || worldBusyId !== null} version={activeConfig?.version ?? null} world={activeConfig?.levelName ?? null} />
+              <AdvancedBedrockControls key={`${authStatus?.username ?? ''}:${panelRole ?? ''}`} canOperate={canOperate} locked={configurationLocked || worldBusyId !== null} version={activeConfig?.version ?? null} world={activeConfig?.levelName ?? null} />
             </Suspense>
           )}
         </section>
@@ -1488,7 +1579,7 @@ export function LivePanelView() {
                 worldPackInputRef={worldPackInputRef}
                 worldPackLoading={worldPackLoading}
                 worldPacks={worldPacks}
-                onRefreshWorlds={() => { void refreshWorlds(); }}
+                onRefreshWorlds={() => { void refreshWorlds().catch(() => undefined); }}
                 onSetWorldImportVersion={setWorldImportVersion}
                 onSetWorldImportName={setWorldImportName}
                 onSelectWorldImportFile={(file) => {
@@ -1566,6 +1657,7 @@ export function LivePanelView() {
           {activeSection === 'operations' && (
             <Suspense fallback={<PanelLoadingFallback label="Chargement des opérations…" />}>
               <OperationsView
+                key={`${authStatus?.username ?? ''}:${panelRole ?? ''}`}
                 role={panelRole}
                 authStatus={authStatus}
                 worlds={worlds}
@@ -1575,9 +1667,9 @@ export function LivePanelView() {
                 recovery={status?.recovery ?? null}
                 monitoring={status?.monitoring ?? null}
                 refreshStatus={refreshStatus}
-                onNotify={(tone, title, description) => pushPanelToast({ tone, title, description })}
+                onNotify={notifyPanel}
               />
-              <RuntimeSettingsControls canAdmin={canAdmin} />
+              <RuntimeSettingsControls key={`${authStatus?.username ?? ''}:${panelRole ?? ''}`} canAdmin={canAdmin} />
             </Suspense>
           )}
         </section>
@@ -1620,7 +1712,7 @@ export function LivePanelView() {
         >
           {activeSection === 'pixel-studio' && (canOperate ? (
             <Suspense fallback={<PanelLoadingFallback label="Chargement de Pixel Studio…" />}>
-              <PixelStudioView onNotify={(tone, title, description) => pushPanelToast({ tone, title, description })} />
+              <PixelStudioView key={`${authStatus?.username ?? ''}:${panelRole ?? ''}`} onNotify={notifyPanel} />
             </Suspense>
           ) : (
             <div className="nether-callout nether-callout--warning" role="status">

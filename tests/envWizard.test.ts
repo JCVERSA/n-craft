@@ -610,7 +610,12 @@ test('validation rules match the values the server actually accepts', () => {
   assert.equal(validateValue('PANEL_ORIGIN', 'http://panel.example.test')?.level, 'warning');
 
   assert.equal(validateValue('PANEL_TRUST_PROXY', '0'), null);
-  assert.equal(validateValue('PANEL_TRUST_PROXY', '1'), null);
+  assert.equal(validateValue('PANEL_TRUST_PROXY', '1')?.level, 'warning');
+  assert.equal(validateValue('PANEL_TRUST_PROXY', '0.0.0.0/0')?.level, 'error');
+  assert.equal(validateValue('PANEL_TRUST_PROXY', '::/0')?.level, 'error');
+  assert.equal(validateValue('PANEL_TRUST_PROXY', '::ffff:0:0/96')?.level, 'error');
+  assert.equal(validateValue('PANEL_TRUST_PROXY', 'loopback')?.level, 'error');
+  assert.equal(validateValue('PANEL_TRUST_PROXY', '999.999.1.1')?.level, 'error');
   assert.equal(validateValue('PANEL_TRUST_PROXY', '10.0.0.1,10.0.0.2'), null);
   assert.equal(validateValue('PANEL_TRUST_PROXY', 'true')?.level, 'error');
   assert.equal(validateValue('PANEL_TRUST_PROXY', '*')?.level, 'error');

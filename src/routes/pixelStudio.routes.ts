@@ -1,5 +1,5 @@
-import { Router, type RequestHandler, type Response } from 'express';
-import type { PanelAuthService } from '../auth.ts';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
+import { hasMinimumRole, type PanelAuthService } from '../auth.ts';
 import { requireSameOrigin } from '../security.ts';
 import { PixelStudioAIError, PixelStudioAIService } from '../pixelStudio/aiService.ts';
 
@@ -54,6 +54,18 @@ export function createPixelStudioRouter(auth: PanelAuthService, ai: PixelStudioA
   const router = Router();
   const requireOperator = auth.requireRole('operator');
   const generationRateLimit = createGenerationRateLimit();
+  const currentOperator = (request: Request, response: Response): boolean => {
+    const principal = auth.getPrincipal(request);
+    if (!principal) {
+      response.status(401).json({ error: 'Authentification requise.' });
+      return false;
+    }
+    if (!hasMinimumRole(principal.role, 'operator')) {
+      response.status(403).json({ error: 'Rôle operator ou supérieur requis pour cette action.' });
+      return false;
+    }
+    return true;
+  };
   router.use(auth.requireAuthentication());
 
   router.get('/status', (_request, response) => {
@@ -64,9 +76,11 @@ export function createPixelStudioRouter(auth: PanelAuthService, ai: PixelStudioA
   router.post('/generate', requireOperator, requireSameOrigin, generationRateLimit, async (request, response) => {
     try {
       const result = await ai.generateMatrix({ prompt: request.body?.prompt });
+      if (!currentOperator(request, response)) return;
       response.setHeader('Cache-Control', 'no-store');
       response.json({ matrix: result.result, provider: result.provider, gridSize: 16 });
     } catch (error) {
+      if (!currentOperator(request, response)) return;
       sendAIError(error, response);
     }
   });
@@ -79,9 +93,11 @@ export function createPixelStudioRouter(auth: PanelAuthService, ai: PixelStudioA
         frameCount: request.body?.frameCount,
         currentMatrix: request.body?.currentMatrix,
       });
+      if (!currentOperator(request, response)) return;
       response.setHeader('Cache-Control', 'no-store');
       response.json({ frames: result.result, provider: result.provider, gridSize: 16 });
     } catch (error) {
+      if (!currentOperator(request, response)) return;
       sendAIError(error, response);
     }
   });

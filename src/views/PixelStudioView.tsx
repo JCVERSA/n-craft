@@ -22,6 +22,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { NetherCard } from '../components/NetherCard.tsx';
+import { apiRequest, isInterruptedRequest } from '../api/client.ts';
 import {
   PIXEL_STUDIO_GRID_SIZES,
   PIXEL_STUDIO_PALETTES,
@@ -127,10 +128,9 @@ function matrixFromApi(value: unknown, size: PixelGridSize): PixelMatrix {
   return parsed;
 }
 
-async function readJsonResponse(response: Response): Promise<Record<string, unknown>> {
-  const payload = await response.json().catch(() => ({})) as unknown;
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
-  return payload as Record<string, unknown>;
+function pixelResponse(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Réponse IA invalide.');
+  return value as Record<string, unknown>;
 }
 
 function saveProjectJson(project: PixelStudioProject): void {
@@ -246,12 +246,16 @@ export default function PixelStudioView({ onNotify }: PixelStudioViewProps) {
 
   useEffect(() => {
     let alive = true;
-    fetch('/api/pixel-studio/status', { credentials: 'same-origin', cache: 'no-store' })
-      .then(async (response) => {
-        const payload = await readJsonResponse(response);
-        if (!response.ok) throw new Error('Statut IA indisponible.');
+    apiRequest<PixelStudioAIStatus>('/api/pixel-studio/status', { parse: (value) => {
+      const data = pixelResponse(value);
+      if (typeof data.available !== 'boolean' || typeof data.primaryAvailable !== 'boolean'
+        || typeof data.fallbackAvailable !== 'boolean' || !Array.isArray(data.fallbackOrder)
+        || data.fallbackOrder[0] !== 'NVIDIA NIM' || data.fallbackOrder[1] !== 'Gemini') throw new Error('Statut IA invalide.');
+      return data as unknown as PixelStudioAIStatus;
+    } })
+      .then((payload) => {
         if (alive) {
-          setAiProviders(payload as unknown as PixelStudioAIStatus);
+          setAiProviders(payload);
           setAiStatus(payload.available ? 'ready' : 'unavailable');
         }
       })
@@ -512,15 +516,16 @@ export default function PixelStudioView({ onNotify }: PixelStudioViewProps) {
     }
     setAiBusy('sprite');
     try {
-      const response = await fetch('/api/pixel-studio/generate', {
+      const payload = await apiRequest('/api/pixel-studio/generate', {
         method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: aiPrompt }),
+        timeoutMs: null,
+        parse: (value) => {
+          const data = pixelResponse(value);
+          if (data.provider !== 'nvidia' && data.provider !== 'gemini') throw new Error('Fournisseur IA invalide.');
+          return data;
+        },
       });
-      const payload = await readJsonResponse(response);
-      if (!response.ok) throw new Error(typeof payload.error === 'string' ? payload.error : 'Génération indisponible.');
       const generated = resizePixelMatrix(matrixFromApi(payload.matrix, 16), projectRef.current.gridSize);
       updateProject((current) => ({
         ...current,
@@ -531,7 +536,7 @@ export default function PixelStudioView({ onNotify }: PixelStudioViewProps) {
       const provider = payload.provider === 'nvidia' ? 'NVIDIA NIM' : 'Gemini';
       onNotify('success', 'Sprite généré', `${provider} a créé une image 16×16, agrandie dans la grille ${projectRef.current.gridSize}×${projectRef.current.gridSize}.`);
     } catch (error) {
-      onNotify('error', 'Génération impossible', (error as Error).message || 'Réessaie dans un instant.');
+      if (!isInterruptedRequest(error)) onNotify('error', 'Génération impossible', (error as Error).message || 'Réessaie dans un instant.');
     } finally {
       setAiBusy(null);
     }
@@ -547,20 +552,21 @@ export default function PixelStudioView({ onNotify }: PixelStudioViewProps) {
     setAiBusy('animation');
     try {
       const baseMatrix = resizePixelMatrix(current.frames[current.activeFrameIndex].pixels, 16);
-      const response = await fetch('/api/pixel-studio/animate', {
+      const payload = await apiRequest('/api/pixel-studio/animate', {
         method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: aiPrompt,
           animationType,
           frameCount: aiFrameCount,
           currentMatrix: hasPixels ? baseMatrix : undefined,
         }),
+        timeoutMs: null,
+        parse: (value) => {
+          const data = pixelResponse(value);
+          if (data.provider !== 'nvidia' && data.provider !== 'gemini') throw new Error('Fournisseur IA invalide.');
+          return data;
+        },
       });
-      const payload = await readJsonResponse(response);
-      if (!response.ok) throw new Error(typeof payload.error === 'string' ? payload.error : 'Génération indisponible.');
       if (!Array.isArray(payload.frames) || payload.frames.length !== aiFrameCount) throw new Error('Le modèle a retourné une animation incomplète.');
       const latest = projectRef.current;
       const nextFrames = payload.frames.map((value) => ({
@@ -579,7 +585,7 @@ export default function PixelStudioView({ onNotify }: PixelStudioViewProps) {
       const provider = payload.provider === 'nvidia' ? 'NVIDIA NIM' : 'Gemini';
       onNotify('success', 'Animation générée', `${nextFrames.length} images préparées par ${provider}.`);
     } catch (error) {
-      onNotify('error', 'Animation impossible', (error as Error).message || 'Réessaie dans un instant.');
+      if (!isInterruptedRequest(error)) onNotify('error', 'Animation impossible', (error as Error).message || 'Réessaie dans un instant.');
     } finally {
       setAiBusy(null);
     }

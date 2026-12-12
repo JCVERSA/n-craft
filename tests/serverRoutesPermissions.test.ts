@@ -202,6 +202,7 @@ test('strict RBAC reserves world deletion and adminXuids changes for admins, blo
     eulaAccepted: true,
   };
   let savedConfigs = 0;
+  let lastSavedAdmins: string[] = [];
   let deletedWorlds = 0;
   const auditEvents: string[] = [];
 
@@ -222,7 +223,7 @@ test('strict RBAC reserves world deletion and adminXuids changes for admins, blo
     bedrockConsole: { isRunning: false },
     pipeline: {
       isRunning: false,
-      async saveConfiguration() { savedConfigs += 1; },
+      async saveConfiguration(config: { adminXuids: string[] }) { savedConfigs += 1; lastSavedAdmins = [...config.adminXuids]; },
     },
     worldManager: {
       isBusy: false,
@@ -272,10 +273,12 @@ test('strict RBAC reserves world deletion and adminXuids changes for admins, blo
   // Viewer cannot download world or snapshot archives.
   assert.equal((await fetch(`${origin}/api/server/worlds/${worldId}/export`, { headers: { cookie: viewerCookie } })).status, 403);
   assert.equal((await fetch(`${origin}/api/server/snapshots/snap-1/download`, { headers: { cookie: viewerCookie } })).status, 403);
-  // Operator reaches archive lookup.
-  assert.equal((await fetch(`${origin}/api/server/worlds/${worldId}/export`, { headers: { cookie: operatorCookie } })).status, 404);
+  // Archives can contain XUIDs and are therefore admin-only.
+  assert.equal((await fetch(`${origin}/api/server/worlds/${worldId}/export`, { headers: { cookie: operatorCookie } })).status, 403);
+  assert.equal((await fetch(`${origin}/api/server/snapshots/snap-1/download`, { headers: { cookie: operatorCookie } })).status, 403);
+  assert.equal((await fetch(`${origin}/api/server/worlds/${worldId}/export`, { headers: { cookie: adminCookie } })).status, 404);
 
-  // Operator cannot change adminXuids via POST /configuration, but may change maxPlayers while keeping adminXuids identical.
+  // Operator cannot set or probe hidden XUIDs, but may change ordinary settings without supplying them.
   const operatorEscalate = await fetch(`${origin}/api/server/configuration`, {
     method: 'POST',
     headers: headers(operatorCookie),
@@ -284,13 +287,19 @@ test('strict RBAC reserves world deletion and adminXuids changes for admins, blo
   assert.equal(operatorEscalate.status, 403);
   assert.equal(savedConfigs, 0);
 
+  const operatorGuess = await fetch(`${origin}/api/server/configuration`, {
+    method: 'POST', headers: headers(operatorCookie), body: JSON.stringify({ config: baseConfig }),
+  });
+  assert.equal(operatorGuess.status, 403, 'even a correct guess is refused, avoiding an XUID oracle');
   const operatorRoutineSave = await fetch(`${origin}/api/server/configuration`, {
     method: 'POST',
     headers: headers(operatorCookie),
-    body: JSON.stringify({ config: { ...baseConfig, maxPlayers: 16 } }),
+    body: JSON.stringify({ config: { ...baseConfig, adminXuids: [], maxPlayers: 16 } }),
   });
   assert.equal(operatorRoutineSave.status, 200);
+  assert.equal((await operatorRoutineSave.text()).includes(baseConfig.adminXuids[0]!), false);
   assert.equal(savedConfigs, 1);
+  assert.deepEqual(lastSavedAdmins, baseConfig.adminXuids, 'the server preserves the hidden baseline');
   assert.ok(auditEvents.includes('bedrock-configuration-saved'));
 
   // Admin can change adminXuids via POST /configuration.

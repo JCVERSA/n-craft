@@ -261,9 +261,9 @@ export function DeployPanel({
                 </motion.button>
               </div>
               {!canAdmin && (
-                <p className="nether-inline-note"><ShieldCheck size={14} />Seuls les comptes admin ou propriétaire peuvent définir ou modifier les XUID administrateurs Bedrock.</p>
+                <p className="nether-inline-note"><ShieldCheck size={14} />Seuls les comptes admin ou propriétaire peuvent définir ou modifier les XUID administrateurs Bedrock. Les valeurs existantes restent masquées et sont conservées par le serveur.</p>
               )}
-              <div className="admin-xuid-list">
+              {canAdmin && <div className="admin-xuid-list">
                 {configuration.adminXuids.map((xuid, index) => (
                   <div key={index} className="admin-xuid-row">
                     <span className="admin-xuid-row__number">{String(index + 1).padStart(2, '0')}</span>
@@ -271,10 +271,10 @@ export function DeployPanel({
                     {configuration.adminXuids.length > 1 && <button type="button" onClick={() => onRemoveAdminField(index)} disabled={adminXuidsLocked} className="icon-button icon-button--danger" aria-label={`Retirer le XUID ${index + 1}`}><X size={16} /></button>}
                   </div>
                 ))}
-              </div>
-              {configuration.adminXuids.some((xuid) => xuid.length > 0 && !/^\d{1,20}$/.test(xuid)) && <p className="inline-error">Le XUID doit contenir uniquement des chiffres, sans espace.</p>}
-              {configuration.adminXuids.every((xuid) => xuid.length > 0) && new Set(configuration.adminXuids).size !== configuration.adminXuids.length && <p className="inline-error">Chaque XUID administrateur doit être unique.</p>}
-              <XuidConverter onCopy={onCopy} />
+              </div>}
+              {canAdmin && configuration.adminXuids.some((xuid) => xuid.length > 0 && !/^\d{1,20}$/.test(xuid)) && <p className="inline-error">Le XUID doit contenir uniquement des chiffres, sans espace.</p>}
+              {canAdmin && configuration.adminXuids.every((xuid) => xuid.length > 0) && new Set(configuration.adminXuids).size !== configuration.adminXuids.length && <p className="inline-error">Chaque XUID administrateur doit être unique.</p>}
+              {canAdmin && <XuidConverter onCopy={onCopy} />}
             </div>
 
             <div className="deploy-options-grid">

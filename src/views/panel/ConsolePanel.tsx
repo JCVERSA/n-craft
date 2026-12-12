@@ -57,8 +57,9 @@ export function ConsolePanel({
         className="console-card"
       >
         <div ref={logViewportRef} className="nether-terminal" aria-live="polite" aria-label="Journal Bedrock">
-          {consoleLogs.length === 0 && <p className="terminal-empty">Aucun log Bedrock reçu. Le serveur est peut-être arrêté.</p>}
-          {consoleLogs.map((line) => (
+          {!canAdmin && <p className="terminal-empty">Le journal brut est réservé aux administrateurs. Les opérateurs peuvent envoyer des commandes courantes sans voir ce flux.</p>}
+          {canAdmin && consoleLogs.length === 0 && <p className="terminal-empty">Aucun log Bedrock reçu. Le serveur est peut-être arrêté.</p>}
+          {canAdmin && consoleLogs.map((line) => (
             <div key={line.id} className={`terminal-line terminal-line--${line.level}`}>
               <time dateTime={line.timestamp}>[{new Date(line.timestamp).toLocaleTimeString('fr-FR')}]</time>
               <b>[{line.tag}]</b>
@@ -84,8 +85,8 @@ export function ConsolePanel({
           </motion.button>
         </form>
         <p className="console-footnote">
-          Aucun shell n’est lancé : la commande est écrite directement sur stdin de bedrock_server.
-          {canOperate && !canAdmin ? ' Les commandes op, deop et allowlist/whitelist sont réservées aux rôles admin et owner.' : ''}
+          Aucun shell n’est lancé : l’envoi demande une écriture sur stdin de bedrock_server et ne confirme pas l’exécution ni son résultat.
+          {canOperate && !canAdmin ? ' Les opérateurs sont limités à say, tell, msg, w, me et list ; toutes les autres commandes nécessitent un administrateur.' : ''}
         </p>
       </NetherCard>
     </motion.div>

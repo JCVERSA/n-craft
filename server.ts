@@ -31,7 +31,7 @@ import { PixelStudioAIService } from './src/pixelStudio/aiService.ts';
 import { StateStore } from './src/state.ts';
 import { VersionCatalog } from './src/versionCatalog.ts';
 import { resolvePanelPort } from './src/panelPort.ts';
-import { parseProxyTrust, requireHttpsInProduction } from './src/security.ts';
+import { explicitProxyPeerTrust, parseProxyTrust, requireHttpsInProduction, type ProxyTrustFunction } from './src/security.ts';
 import { RUNTIME_SETTING_KEYS, RuntimeSettingsManager } from './src/runtimeSettings.ts';
 import { consumeManagedProvider } from './src/managedProvider.ts';
 
@@ -137,7 +137,11 @@ void chatbot.syncState(state.getSnapshot()).catch(() => undefined);
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', parseProxyTrust());
+const configuredProxyTrust = parseProxyTrust();
+if (typeof configuredProxyTrust === 'number' && configuredProxyTrust > 0) {
+  console.warn('[security] PANEL_TRUST_PROXY en nombre de hops est ignoré : indique les IP/CIDR des proxies de confiance.');
+}
+app.set('trust proxy', explicitProxyPeerTrust(configuredProxyTrust));
 app.use((request, response, next) => {
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('X-Frame-Options', 'DENY');
@@ -220,7 +224,7 @@ const errorHandler: ErrorRequestHandler = (error, request, response, next) => {
 app.use(errorHandler);
 
 const httpServer = createServer(app);
-const consoleGateway = attachConsoleWebSocket(httpServer, auth, bedrockConsole, state, audit);
+const consoleGateway = attachConsoleWebSocket(httpServer, auth, bedrockConsole, state, audit, app.get('trust proxy fn') as ProxyTrustFunction);
 
 bedrockConsole.on('players', (playersOnline: number) => {
   if (state.getSnapshot().server.playersOnline === playersOnline) return;

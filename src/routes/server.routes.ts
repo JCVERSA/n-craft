@@ -1,15 +1,14 @@
 import { createWriteStream } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
-import { Transform } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
 import { pipeline as streamPipeline } from 'node:stream/promises';
-import { Router } from 'express';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
 import {
   hasMinimumRole,
   redactPanelStateForRole,
   redactWorldForRole,
-  sameAdminXuids,
   type PanelAuthService,
 } from '../auth.ts';
 import { DeployInProgressError, DeployPipeline, ServerNotInstalledError, ServerRunningError } from '../bedrock/deployPipeline.ts';
@@ -31,12 +30,106 @@ import { SnapshotManagerError } from '../bedrock/snapshots.ts';
 import type { BedrockRecoveryManager } from '../bedrock/recovery.ts';
 import type { PlayerRoster } from '../bedrock/playerRoster.ts';
 import type { BedrockNetworkMonitor } from '../networkProbe.ts';
-import type { MonitoringService } from '../monitoring.ts';
+import type { MonitoringService, MonitoringSnapshot } from '../monitoring.ts';
 import type { AuditLog } from '../audit.ts';
 import { RuntimeSettingsCommittedError, RuntimeSettingsError, type RuntimeSettingsManager } from '../runtimeSettings.ts';
 import { AdvancedBedrockSettingsError, readAdvancedBedrockSettings } from '../bedrock/advancedSettings.ts';
-import { redactDiagnosticText, sanitizedAlerts, sanitizedLogLines, sanitizedSamples, sanitizedSystemReport } from '../diagnostics.ts';
-import type { TunnelProvider, WorldSelection } from '../types/backend.ts';
+import { diagnosticSystemSummary, diagnosticSamples, diagnosticTimestamp } from '../diagnostics.ts';
+import type { ChatbotSnapshot, ManagedPlayer, PanelRole, PlayitSetupSnapshot, PortwarpLoginSnapshot, RecoverySnapshot, SnapshotManagerSnapshot, SystemCheck, SystemPreflight, TunnelProvider, WorldSelection } from '../types/backend.ts';
+
+class ProtectedConfigurationError extends Error {}
+
+/** Merge hidden administrator fields on the server, never from a client role. */
+function preserveAdminXuids(input: unknown, baseline: readonly string[] | undefined, role: PanelRole | null | undefined): unknown {
+  if (hasMinimumRole(role, 'admin')) return input;
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return input;
+  if (!baseline?.length) throw new ProtectedConfigurationError('Un administrateur doit d’abord configurer les XUID Bedrock.');
+  const raw = input as Record<string, unknown>;
+  const submitted = raw.adminXuids;
+  // Never compare guesses against the hidden values: even success/failure would
+  // otherwise become an oracle for an administrator's XUID.
+  if (submitted !== undefined && (!Array.isArray(submitted) || submitted.length !== 0)) {
+    throw new ProtectedConfigurationError('Le rôle administrateur est requis pour modifier les XUID Bedrock.');
+  }
+  return { ...raw, adminXuids: [...baseline] };
+}
+
+function redactPlayerForRole(player: ManagedPlayer, role: PanelRole | null | undefined, key: Buffer): ManagedPlayer {
+  if (hasMinimumRole(role, 'admin')) return player;
+  const xuid = player.xuid ?? /^xuid:(\d{1,20})$/.exec(player.id)?.[1] ?? null;
+  let name = player.name;
+  if (xuid && name === `Player ${xuid.slice(-4)}`) name = 'Identité indisponible';
+  else if (xuid && name.includes(xuid)) name = name.split(xuid).join('[masqué]');
+  // A numeric name can itself be an XUID even when the roster has no xuid field.
+  name = /^\d{1,20}$/.test(name) ? 'Identité indisponible' : name.replace(/\d{12,20}/g, '[masqué]');
+  return {
+    ...player,
+    id: `player:${createHmac('sha256', key).update(player.id).digest('base64url')}`,
+    name,
+    xuid: null,
+  };
+}
+
+function hiddenDetails(value: string | null): string | null {
+  return value ? 'Détails réservés aux administrateurs.' : null;
+}
+
+function redactPlayitSetup(snapshot: PlayitSetupSnapshot, role: PanelRole | null | undefined): PlayitSetupSnapshot {
+  return {
+    ...snapshot,
+    claimUrl: hasMinimumRole(role, 'operator') ? snapshot.claimUrl : null,
+    error: hasMinimumRole(role, 'admin') ? snapshot.error : hiddenDetails(snapshot.error),
+  };
+}
+
+function redactPortwarpSetup(snapshot: PortwarpLoginSnapshot, role: PanelRole | null | undefined): PortwarpLoginSnapshot {
+  return {
+    ...snapshot,
+    verificationUrl: hasMinimumRole(role, 'operator') ? snapshot.verificationUrl : null,
+    userCode: hasMinimumRole(role, 'operator') ? snapshot.userCode : null,
+    error: hasMinimumRole(role, 'admin') ? snapshot.error : hiddenDetails(snapshot.error),
+  };
+}
+
+function redactChatbot(snapshot: ChatbotSnapshot, role: PanelRole | null | undefined): ChatbotSnapshot {
+  return hasMinimumRole(role, 'operator') ? snapshot : { ...snapshot, deviceCode: null };
+}
+
+function redactSystem(system: SystemPreflight, role: PanelRole | null | undefined): SystemPreflight {
+  if (hasMinimumRole(role, 'admin')) return system;
+  const hide = (check: SystemCheck) => check ? { ...check, detail: 'Détails réservés aux administrateurs.' } : check;
+  return {
+    ...system,
+    glibc: hide(system.glibc), libcurl: hide(system.libcurl), legacyOpenSsl: hide(system.legacyOpenSsl),
+    portwarpBinary: hide(system.portwarpBinary), localtonetBinary: hide(system.localtonetBinary),
+    playitBinary: hide(system.playitBinary), playitCliBinary: hide(system.playitCliBinary), bedrockBinary: hide(system.bedrockBinary),
+    warnings: Array.isArray(system.warnings) && system.warnings.length ? ['Des avertissements système sont disponibles pour un administrateur.'] : system.warnings,
+  };
+}
+
+function redactMonitoring(snapshot: MonitoringSnapshot, role: PanelRole | null | undefined): MonitoringSnapshot {
+  if (hasMinimumRole(role, 'admin') || !Array.isArray(snapshot.alerts)) return snapshot;
+  return {
+    ...snapshot,
+    alerts: snapshot.alerts.map((alert) => ({
+      id: alert.id, severity: alert.severity, title: alert.title, since: alert.since,
+      detail: 'Détails réservés aux administrateurs.',
+    })),
+    samples: Array.isArray(snapshot.samples) ? snapshot.samples.map((sample) => ({
+      timestamp: sample.timestamp, cpuPercent: sample.cpuPercent, memoryBytes: sample.memoryBytes,
+      playersOnline: sample.playersOnline, dataDiskFreeBytes: sample.dataDiskFreeBytes, serverDiskFreeBytes: sample.serverDiskFreeBytes,
+    })) : snapshot.samples,
+  };
+}
+
+function redactRecovery(snapshot: RecoverySnapshot, role: PanelRole | null | undefined): RecoverySnapshot {
+  return hasMinimumRole(role, 'admin') ? snapshot : { ...snapshot, lastError: hiddenDetails(snapshot.lastError) };
+}
+
+function redactSnapshots(snapshot: SnapshotManagerSnapshot, role: PanelRole | null | undefined): SnapshotManagerSnapshot {
+  if (hasMinimumRole(role, 'admin') || !snapshot.settings) return snapshot;
+  return { ...snapshot, settings: { ...snapshot.settings, lastError: hiddenDetails(snapshot.settings.lastError) } };
+}
 
 function parseWorldSelection(value: unknown, fallbackName: string): WorldSelection {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -50,7 +143,8 @@ function parseWorldSelection(value: unknown, fallbackName: string): WorldSelecti
 
 function stoppedForWorldMutation(dependencies: ServerRouteDependencies): string | null {
   const status = dependencies.state.getSnapshot().server;
-  if (dependencies.bedrockConsole.isRunning || status.status === 'running' || (status.status === 'failed' && status.pid !== null)) return 'Arrête Bedrock avant de modifier, importer ou supprimer un monde ou ses packs.';
+  if (dependencies.bedrockConsole.isRunning || status.status === 'running' || status.status === 'starting' || status.status === 'stopping'
+    || (status.status === 'failed' && status.pid !== null)) return 'Arrête Bedrock avant de modifier, importer ou supprimer un monde ou ses packs.';
   if (dependencies.pipeline.isRunning || dependencies.worldManager.isBusy) return 'Attends la fin de l’opération Bedrock ou du snapshot avant de gérer les mondes.';
   return null;
 }
@@ -80,10 +174,30 @@ export interface ServerRouteDependencies {
 
 export function createServerRouter(dependencies: ServerRouteDependencies): Router {
   const router = Router();
+  const playerIdKey = randomBytes(32);
   const packManager = new BedrockPackManager(dependencies.worldManager);
   const requireViewer = dependencies.auth.requireRole('viewer');
   const requireOperator = dependencies.auth.requireRole('operator');
   const requireAdmin = dependencies.auth.requireRole('admin');
+  // Serialize the HTTP operations that can write hidden administrator XUIDs.
+  // Keep the lock until the async handler settles, even if the client disconnects.
+  let configurationBusy = false;
+  const exclusiveConfiguration = (handler: RequestHandler): RequestHandler => (request, response, next) => {
+    if (configurationBusy) {
+      response.status(409).json({ error: 'Une autre modification de configuration est en cours.' });
+      return;
+    }
+    configurationBusy = true;
+    try {
+      // Enter the handler synchronously after the role middleware. Deferring
+      // it to a microtask would create a gap in which the role could change.
+      const completion = handler(request, response, next);
+      void Promise.resolve(completion).catch(next).finally(() => { configurationBusy = false; });
+    } catch (error) {
+      configurationBusy = false;
+      next(error);
+    }
+  };
   router.use(requireViewer);
   router.use((request, response, next) => {
     if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return next();
@@ -97,6 +211,53 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     try { await dependencies.audit.record(dependencies.auth.getPrincipal(request), action, detail); return true; }
     catch { return false; }
   };
+  // A request may spend time in filesystem, preflight or audit work. Its
+  // principal at admission must not be reused after a role change or logout.
+  const currentPrincipal = (request: Request, response: Response, minimumRole: PanelRole = 'viewer') => {
+    const principal = dependencies.auth.getPrincipal(request);
+    if (!principal) {
+      response.status(401).json({ error: 'Authentification requise.' });
+      return null;
+    }
+    if (!hasMinimumRole(principal.role, minimumRole)) {
+      response.status(403).json({ error: `Rôle ${minimumRole} ou supérieur requis pour cette action.` });
+      return null;
+    }
+    return principal;
+  };
+  const visibleUnexpectedError = (request: Request, error: unknown, fallback: string): string => {
+    const role = dependencies.auth.getPrincipal(request)?.role;
+    return hasMinimumRole(role, 'admin') && error instanceof Error && error.message ? error.message : fallback;
+  };
+  const streamAdminArchive = async (request: Request, response: Response, archive: { fileName: string; stream: Readable }) => {
+    if (!currentPrincipal(request, response, 'admin')) {
+      archive.stream.destroy();
+      return;
+    }
+    const authorized = () => hasMinimumRole(dependencies.auth.getPrincipal(request)?.role, 'admin');
+    const guard = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        if (!authorized()) callback(new Error('Session ou permissions modifiées pendant le téléchargement.'));
+        else callback(null, chunk);
+      },
+    });
+    const stopIfUnauthorized = () => {
+      if (authorized()) return;
+      guard.destroy(new Error('Session ou permissions modifiées pendant le téléchargement.'));
+      archive.stream.destroy();
+    };
+    const unsubscribe = dependencies.auth.onSessionChange(stopIfUnauthorized);
+    const timer = setInterval(stopIfUnauthorized, 30_000);
+    timer.unref();
+    response.setHeader('Content-Type', 'application/zip');
+    response.attachment(archive.fileName);
+    try {
+      await streamPipeline(archive.stream, guard, response);
+    } finally {
+      clearInterval(timer);
+      unsubscribe();
+    }
+  };
 
   router.get('/status', async (request, response, next) => {
     try {
@@ -105,35 +266,39 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         dependencies.inspector.inspect(),
         dependencies.snapshots.getSnapshotWithDisk(),
       ]);
-      const principal = dependencies.auth.getPrincipal(request);
-      const canViewSetupCredentials = hasMinimumRole(principal?.role, 'operator');
-      const playitSetup = dependencies.playitRunner.getSetupSnapshot();
-      const portwarpSetup = dependencies.portwarpRunner.getSetupSnapshot();
-      const chatbot = dependencies.chatbot.getSnapshot();
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
       response.json({
-        state: redactPanelStateForRole(dependencies.state.getSnapshot(), principal?.role),
+        state: redactPanelStateForRole(dependencies.state.getSnapshot(), principal.role),
         tunnelProvider: dependencies.tunnelProvider,
-        playitSetup: canViewSetupCredentials ? playitSetup : { ...playitSetup, claimUrl: null },
-        portwarpSetup: canViewSetupCredentials
-          ? portwarpSetup
-          : { ...portwarpSetup, verificationUrl: null, userCode: null },
-        system,
-        serverDirectory: dependencies.pipeline.serverDirectoryPath,
+        playitSetup: redactPlayitSetup(dependencies.playitRunner.getSetupSnapshot(), principal.role),
+        portwarpSetup: redactPortwarpSetup(dependencies.portwarpRunner.getSetupSnapshot(), principal.role),
+        system: redactSystem(system, principal?.role),
+        serverDirectory: hasMinimumRole(principal.role, 'admin') ? dependencies.pipeline.serverDirectoryPath : 'Répertoire réservé aux administrateurs',
         deployBusy: dependencies.pipeline.isRunning,
-        scheduler: dependencies.scheduler.getSnapshot(),
-        chatbot: canViewSetupCredentials ? chatbot : { ...chatbot, deviceCode: null },
-        snapshots,
-        recovery: dependencies.recovery.getSnapshot(),
-        monitoring: dependencies.monitoring.getSnapshot(1),
+        scheduler: (() => {
+          const scheduler = dependencies.scheduler.getSnapshot();
+          return hasMinimumRole(principal?.role, 'admin') ? scheduler : { ...scheduler, error: hiddenDetails(scheduler.error) };
+        })(),
+        chatbot: redactChatbot(dependencies.chatbot.getSnapshot(), principal.role),
+        snapshots: redactSnapshots(snapshots, principal?.role),
+        recovery: redactRecovery(dependencies.recovery.getSnapshot(), principal?.role),
+        monitoring: redactMonitoring(dependencies.monitoring.getSnapshot(1), principal?.role),
       });
     } catch (error) {
       next(error);
     }
   });
 
-  router.get('/settings/bedrock-advanced', async (_request, response) => {
-    response.setHeader('Cache-Control', 'no-store');
-    response.json(await readAdvancedBedrockSettings(dependencies.pipeline.serverDirectoryPath, dependencies.state.getSnapshot().activeConfig?.version ?? null));
+  router.get('/settings/bedrock-advanced', async (request, response, next) => {
+    try {
+      response.setHeader('Cache-Control', 'no-store');
+      const settings = await readAdvancedBedrockSettings(dependencies.pipeline.serverDirectoryPath, dependencies.state.getSnapshot().activeConfig?.version ?? null);
+      if (!currentPrincipal(request, response)) return;
+      response.json(settings);
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.put('/settings/bedrock-advanced', requireSameOrigin, async (request, response) => {
@@ -158,13 +323,16 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       settings = await readAdvancedBedrockSettings(dependencies.pipeline.serverDirectoryPath, dependencies.state.getSnapshot().activeConfig?.version ?? null);
       if (!settings.available) readbackWarning = 'La relecture est indisponible ; vérifie server.properties avant de réessayer.';
     } catch { readbackWarning = 'La relecture est indisponible ; vérifie server.properties avant de réessayer.'; }
+    if (!currentPrincipal(request, response)) return;
     response.json({ saved: true, changed: result.changed, backupName: result.backupName, restartRequired: result.changed, auditRecorded, settings, readbackWarning });
   });
 
   router.get('/settings/runtime', requireAdmin, async (_request, response) => {
     if (!dependencies.runtimeSettings) { response.status(503).json({ error: 'Gestion des réglages indisponible.' }); return; }
     response.setHeader('Cache-Control', 'no-store');
-    response.json(await dependencies.runtimeSettings.getSnapshot(dependencies.tunnelProvider, dependencies.scheduler.getSnapshot()));
+    const settings = await dependencies.runtimeSettings.getSnapshot(dependencies.tunnelProvider, dependencies.scheduler.getSnapshot());
+    if (!currentPrincipal(_request, response, 'admin')) return;
+    response.json(settings);
   });
 
   router.put('/settings/runtime', requireAdmin, requireSameOrigin, async (request, response) => {
@@ -192,6 +360,7 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       settings = await dependencies.runtimeSettings.getSnapshot(dependencies.tunnelProvider, dependencies.scheduler.getSnapshot());
       if (!settings.editable) readbackWarning = 'La relecture est indisponible ; vérifie les réglages avant de réessayer.';
     } catch { readbackWarning = 'La relecture est indisponible ; vérifie les réglages avant de réessayer.'; }
+    if (!currentPrincipal(request, response, 'admin')) return;
     response.json({ changed, restartRequired: changed, auditRecorded, settings, readbackWarning, persistenceWarning });
   });
 
@@ -203,9 +372,10 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
   router.get('/worlds', async (request, response, next) => {
     try {
       response.setHeader('Cache-Control', 'no-store');
-      const principal = dependencies.auth.getPrincipal(request);
       const worlds = await dependencies.worldManager.listWorlds();
-      response.json({ worlds: worlds.map((world) => redactWorldForRole(world, principal?.role)) });
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.json({ worlds: worlds.map((world) => redactWorldForRole(world, principal.role)) });
     } catch (error) {
       next(error);
     }
@@ -214,8 +384,11 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
   router.get('/worlds/:id/packs', async (request, response) => {
     try {
       response.setHeader('Cache-Control', 'no-store');
-      response.json(await packManager.listForWorld(request.params.id));
+      const packs = await packManager.listForWorld(request.params.id);
+      if (!currentPrincipal(request, response)) return;
+      response.json(packs);
     } catch (error) {
+      if (!currentPrincipal(request, response)) return;
       if (error instanceof BedrockPackManagerError || error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
@@ -261,13 +434,15 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       if (receivedBytes === 0) throw new BedrockPackManagerError('Le fichier importé est vide.');
       const pack = await packManager.importArchive(uploadPath);
       await audit(request, 'bedrock-pack-imported', `${pack.kind === 'resource' ? 'Resource pack' : 'Behavior pack'} « ${pack.name} » (${pack.uuid}) importé.`);
+      if (!currentPrincipal(request, response, 'admin')) return;
       response.status(201).json({ pack });
     } catch (error) {
+      if (!currentPrincipal(request, response, 'admin')) return;
       if (error instanceof BedrockPackManagerError || error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(400).json({ error: (error as Error).message || 'Archive de pack Bedrock invalide.' });
+      response.status(400).json({ error: visibleUnexpectedError(request, error, 'Archive de pack Bedrock invalide.') });
     } finally {
       await rm(uploadPath, { force: true }).catch(() => undefined);
     }
@@ -283,20 +458,25 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       const snapshot = await packManager.setActive(request.params.id, request.params.uuid, request.body?.enabled);
       const pack = snapshot.packs.find((candidate) => candidate.uuid === request.params.uuid.toLowerCase());
       await audit(request, 'world-pack-activation-changed', `${pack?.kind === 'resource' ? 'Resource pack' : 'Behavior pack'} « ${pack?.name ?? request.params.uuid} » ${request.body?.enabled ? 'activé' : 'désactivé'} dans « ${snapshot.worldName} ».`);
+      if (!currentPrincipal(request, response, 'admin')) return;
       response.json(snapshot);
     } catch (error) {
+      if (!currentPrincipal(request, response, 'admin')) return;
       if (error instanceof BedrockPackManagerError || error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Impossible de modifier les packs du monde.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Impossible de modifier les packs du monde.') });
     }
   });
 
-  router.get('/snapshots', async (_request, response, next) => {
+  router.get('/snapshots', async (request, response, next) => {
     try {
       response.setHeader('Cache-Control', 'no-store');
-      response.json(await dependencies.snapshots.getSnapshotWithDisk());
+      const snapshots = await dependencies.snapshots.getSnapshotWithDisk();
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.json(redactSnapshots(snapshots, principal.role));
     } catch (error) {
       next(error);
     }
@@ -306,13 +486,15 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     try {
       const snapshot = await dependencies.snapshots.updateSettings(request.body);
       await audit(request, 'snapshot-settings-updated', `Planification ${snapshot.settings.enabled ? 'activée' : 'désactivée'}; intervalle ${snapshot.settings.intervalHours} h, rétention ${snapshot.settings.retentionPerWorld}.`);
+      if (!currentPrincipal(request, response, 'admin')) return;
       response.json(snapshot);
     } catch (error) {
+      if (!currentPrincipal(request, response, 'admin')) return;
       if (error instanceof SnapshotManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(400).json({ error: (error as Error).message || 'Réglages de snapshots invalides.' });
+      response.status(400).json({ error: visibleUnexpectedError(request, error, 'Réglages de snapshots invalides.') });
     }
   });
 
@@ -335,29 +517,40 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       const world = dependencies.worldManager.getWorld(request.params.id);
       const snapshot = await dependencies.snapshots.createSnapshot(world.id, 'manual');
       await audit(request, 'world-snapshot-created', `Snapshot manuel créé pour ${world.name} (${snapshot.sizeBytes} octets).`);
-      response.status(201).json({ snapshot, manager: await dependencies.snapshots.getSnapshotWithDisk() });
+      const manager = await dependencies.snapshots.getSnapshotWithDisk();
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.status(201).json({ snapshot, manager: redactSnapshots(manager, principal.role) });
     } catch (error) {
-      if (error instanceof SnapshotManagerError || error instanceof WorldManagerError) {
+      if (error instanceof SnapshotManagerError) {
+        // Online snapshot failures can embed filenames returned by Bedrock logs.
+        response.status(error.statusCode).json({ error: visibleUnexpectedError(request, error, 'Échec de la création du snapshot.') });
+        return;
+      }
+      if (error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de la création du snapshot.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de la création du snapshot.') });
     }
   });
 
-  router.get('/snapshots/:id/download', requireOperator, async (request, response) => {
+  router.get('/snapshots/:id/download', requireAdmin, async (request, response) => {
     try {
       const archive = await dependencies.snapshots.getArchive(request.params.id);
-      response.setHeader('Content-Type', 'application/zip');
-      response.attachment(archive.fileName);
-      await streamPipeline(archive.stream, response);
+      await audit(request, 'snapshot-download-requested', 'Téléchargement d’une archive de snapshot demandé.');
+      await streamAdminArchive(request, response, archive);
     } catch (error) {
+      if (response.headersSent || response.destroyed) {
+        if (!response.destroyed) response.destroy(error as Error);
+        return;
+      }
+      if (!currentPrincipal(request, response, 'admin')) return;
       if (error instanceof SnapshotManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      if (!response.headersSent) response.status(500).json({ error: 'Échec du téléchargement du snapshot.' });
-      else response.destroy(error as Error);
+      response.status(500).json({ error: 'Échec du téléchargement du snapshot.' });
     }
   });
 
@@ -365,13 +558,16 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     try {
       const result = await dependencies.snapshots.restoreSnapshot(request.params.id);
       await audit(request, 'world-snapshot-restored', `Snapshot ${result.restored.id} restauré; sauvegarde préalable ${result.beforeRestore?.id ?? 'non nécessaire (monde absent)'}.`);
-      response.json({ ...result, manager: await dependencies.snapshots.getSnapshotWithDisk() });
+      const manager = await dependencies.snapshots.getSnapshotWithDisk();
+      if (!currentPrincipal(request, response, 'admin')) return;
+      response.json({ ...result, manager });
     } catch (error) {
+      if (!currentPrincipal(request, response, 'admin')) return;
       if (error instanceof SnapshotManagerError || error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de la restauration du snapshot.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de la restauration du snapshot.') });
     }
   });
 
@@ -379,8 +575,10 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     try {
       await dependencies.snapshots.deleteSnapshot(request.params.id);
       await audit(request, 'world-snapshot-deleted', `Snapshot ${request.params.id} supprimé.`);
+      if (!currentPrincipal(request, response, 'admin')) return;
       response.json({ deleted: true, id: request.params.id });
     } catch (error) {
+      if (!currentPrincipal(request, response, 'admin')) return;
       if (error instanceof SnapshotManagerError || error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
@@ -393,14 +591,14 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     response.setHeader('Cache-Control', 'no-store');
     const principal = dependencies.auth.getPrincipal(request);
     response.json({
-      players: dependencies.players.list(),
-      admins: hasMinimumRole(principal?.role, 'operator')
+      players: dependencies.players.list().map((player) => redactPlayerForRole(player, principal?.role, playerIdKey)),
+      admins: hasMinimumRole(principal?.role, 'admin')
         ? (dependencies.state.getSnapshot().activeConfig?.adminXuids ?? [])
         : [],
     });
   });
 
-  router.put('/access/admins', requireAdmin, requireSameOrigin, async (request, response) => {
+  router.put('/access/admins', requireAdmin, requireSameOrigin, exclusiveConfiguration(async (request, response) => {
     try {
       const current = dependencies.state.getSnapshot().activeConfig;
       if (!current) throw new ServerNotInstalledError();
@@ -420,8 +618,10 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       const activeWorld = dependencies.worldManager.findByVersionAndFolder(current.version, current.levelName);
       if (activeWorld) await dependencies.worldManager.updateConfiguration(activeWorld.id, next);
       await audit(request, 'bedrock-admins-updated', `${adminXuids.length} XUID administrateur enregistrés dans permissions.json.`);
+      if (!currentPrincipal(request, response, 'admin')) return;
       response.json({ admins: adminXuids, state: dependencies.state.getSnapshot() });
     } catch (error) {
+      if (!currentPrincipal(request, response, 'admin')) return;
       if (error instanceof DeployInProgressError || error instanceof ServerNotInstalledError || error instanceof ServerRunningError) {
         response.status(409).json({ error: error.message });
         return;
@@ -430,9 +630,9 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de la mise à jour des administrateurs Bedrock.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de la mise à jour des administrateurs Bedrock.') });
     }
-  });
+  }));
 
   router.get('/audit', dependencies.auth.requireRole('admin'), (request, response) => {
     const limit = Number(request.query.limit ?? 100);
@@ -440,47 +640,55 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     response.json({ events: dependencies.audit.list(Number.isFinite(limit) ? limit : 100) });
   });
 
-  router.get('/recovery', (_request, response) => {
+  router.get('/recovery', (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
-    response.json(dependencies.recovery.getSnapshot());
+    response.json(redactRecovery(dependencies.recovery.getSnapshot(), dependencies.auth.getPrincipal(request)?.role));
   });
 
   router.put('/recovery/settings', requireAdmin, requireSameOrigin, async (request, response) => {
     try {
       const recovery = await dependencies.recovery.updateSettings(request.body);
       await audit(request, 'recovery-settings-updated', `Reprise crash ${recovery.settings.restartAfterCrash ? 'activée' : 'désactivée'}; démarrage après restart ${recovery.settings.startAfterPanelRestart ? 'activé' : 'désactivé'}.`);
+      if (!currentPrincipal(request, response, 'admin')) return;
       response.json(recovery);
     } catch (error) {
-      response.status(400).json({ error: (error as Error).message || 'Réglages de reprise invalides.' });
+      response.status(400).json({ error: visibleUnexpectedError(request, error, 'Réglages de reprise invalides.') });
     }
   });
 
-  router.get('/monitoring', (_request, response) => {
+  router.get('/monitoring', (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
-    response.json(dependencies.monitoring.getSnapshot());
+    response.json(redactMonitoring(dependencies.monitoring.getSnapshot(), dependencies.auth.getPrincipal(request)?.role));
   });
 
   router.put('/monitoring/settings', requireAdmin, requireSameOrigin, async (request, response) => {
     try {
       const monitoring = await dependencies.monitoring.updateSettings(request.body);
       await audit(request, 'monitoring-settings-updated', 'Seuils d’alertes métriques mis à jour.');
+      if (!currentPrincipal(request, response, 'admin')) return;
       response.json(monitoring);
     } catch (error) {
-      response.status(400).json({ error: (error as Error).message || 'Réglages de supervision invalides.' });
+      response.status(400).json({ error: visibleUnexpectedError(request, error, 'Réglages de supervision invalides.') });
     }
   });
 
-  router.get('/network-check', async (request, response) => {
+  router.get('/network-check', async (request, response, next) => {
     const source = request.query.source;
     if (source !== 'local' && source !== 'tunnel') {
       response.status(400).json({ error: 'Choisis source=local ou source=tunnel.' });
       return;
     }
-    response.setHeader('Cache-Control', 'no-store');
-    response.json(await dependencies.network.probe(source));
+    try {
+      response.setHeader('Cache-Control', 'no-store');
+      const result = await dependencies.network.probe(source);
+      if (!currentPrincipal(request, response)) return;
+      response.json(result);
+    } catch (error) {
+      next(error);
+    }
   });
 
-  router.get('/diagnostics/export', async (_request, response, next) => {
+  router.get('/diagnostics/export', requireAdmin, async (request, response, next) => {
     try {
       const [system, snapshots] = await Promise.all([
         dependencies.inspector.inspect(true),
@@ -490,7 +698,7 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       const monitoring = dependencies.monitoring.getSnapshot(240);
       const recoverySnapshot = dependencies.recovery.getSnapshot();
       const report = {
-        schemaVersion: 1,
+        schemaVersion: 2,
         generatedAt: new Date().toISOString(),
         privacy: {
           secretsIncluded: false,
@@ -498,7 +706,7 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
           worldContentsIncluded: false,
           panelPasswordsIncluded: false,
           playerIdentitiesIncluded: false,
-          notes: 'Jetons, cookies, secrets d’intégration, seeds, noms/XUID de joueurs, adresses de tunnel et commandes console sont exclus ou expurgés.',
+          notes: 'Les journaux et textes libres sont omis. Les métriques et dates restent sensibles : vérifie le fichier avant de le partager.',
         },
         runtime: { nodeVersion: process.version, platform: process.platform, arch: process.arch },
         server: {
@@ -509,34 +717,60 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
           memoryBytes: state.server.memoryBytes,
           pipelineStatus: state.pipeline.status,
           pipelineStep: state.pipeline.step,
-          pipelineError: state.pipeline.error ? redactDiagnosticText(state.pipeline.error) : null,
-          serverError: state.server.error ? redactDiagnosticText(state.server.error) : null,
-          activeBuild: state.activeConfig?.version ?? null,
+          pipelineError: state.pipeline.error ? '[DETAILS OMITTED]' : null,
+          serverError: state.server.error ? '[DETAILS OMITTED]' : null,
+          activeBuild: /^\d+(?:\.\d+){1,3}$/.test(state.activeConfig?.version ?? '') ? state.activeConfig!.version : null,
           tunnelProvider: dependencies.tunnelProvider,
           tunnelLifecycle: dependencies.tunnelProvider === 'portwarp' ? state.portwarp.status
             : dependencies.tunnelProvider === 'playit' ? state.playit.status : state.localtonet.status,
           publicTunnelAddressPresent: Boolean(dependencies.tunnelProvider === 'portwarp' ? state.portwarp.address
             : dependencies.tunnelProvider === 'playit' ? state.playit.address : state.localtonet.address),
         },
-        system: sanitizedSystemReport(system),
+        system: diagnosticSystemSummary(system),
         recovery: {
-          ...recoverySnapshot,
-          lastError: recoverySnapshot.lastError ? redactDiagnosticText(recoverySnapshot.lastError) : null,
+          settings: {
+            restartAfterCrash: recoverySnapshot.settings.restartAfterCrash,
+            startAfterPanelRestart: recoverySnapshot.settings.startAfterPanelRestart,
+            maxAttempts: recoverySnapshot.settings.maxAttempts,
+            delaySeconds: recoverySnapshot.settings.delaySeconds,
+          },
+          phase: recoverySnapshot.phase,
+          attempts: recoverySnapshot.attempts,
+          nextAttemptAt: diagnosticTimestamp(recoverySnapshot.nextAttemptAt),
+          lastError: recoverySnapshot.lastError ? '[DETAILS OMITTED]' : null,
+          startupPending: recoverySnapshot.startupPending,
         },
         snapshots: {
           settings: {
-            ...snapshots.settings,
-            lastError: snapshots.settings.lastError ? redactDiagnosticText(snapshots.settings.lastError) : null,
+            enabled: snapshots.settings.enabled,
+            intervalHours: snapshots.settings.intervalHours,
+            retentionPerWorld: snapshots.settings.retentionPerWorld,
+            maxStorageBytes: snapshots.settings.maxStorageBytes,
+            nextRunAt: diagnosticTimestamp(snapshots.settings.nextRunAt),
+            lastRunAt: diagnosticTimestamp(snapshots.settings.lastRunAt),
+            lastError: snapshots.settings.lastError ? '[DETAILS OMITTED]' : null,
           },
           count: snapshots.snapshots.length,
           storageUsedBytes: snapshots.storageUsedBytes,
           diskFreeBytes: snapshots.diskFreeBytes,
           diskWarning: snapshots.diskWarning,
         },
-        monitoring: { settings: monitoring.settings, alerts: sanitizedAlerts(monitoring.alerts), samples: sanitizedSamples(monitoring.samples) },
-        recentLogs: sanitizedLogLines(dependencies.bedrockConsole.getRecentLines()),
+        monitoring: {
+          settings: {
+            lowDiskBytes: monitoring.settings.lowDiskBytes,
+            highCpuPercent: monitoring.settings.highCpuPercent,
+            highMemoryBytes: monitoring.settings.highMemoryBytes,
+          },
+          alertCount: monitoring.alerts.length,
+          samples: diagnosticSamples(monitoring.samples),
+        },
+        // Free-form lines may contain unlabelled identities, commands or secrets;
+        // pattern matching cannot make them safe to export.
+        recentLogs: [],
       };
       const filename = `ncraft-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      await audit(request, 'diagnostic-export-requested', 'Export du diagnostic expurgé demandé.');
+      if (!currentPrincipal(request, response, 'admin')) return;
       response.setHeader('Content-Type', 'application/json; charset=utf-8');
       response.attachment(filename);
       response.send(`${JSON.stringify(report, null, 2)}\n`);
@@ -545,7 +779,7 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     }
   });
 
-  router.get('/worlds/:id/export', requireOperator, async (request, response) => {
+  router.get('/worlds/:id/export', requireAdmin, async (request, response) => {
     const serverSnapshot = dependencies.state.getSnapshot().server;
     if (dependencies.bedrockConsole.isRunning || serverSnapshot.status === 'running' || (serverSnapshot.status === 'failed' && serverSnapshot.pid !== null) || dependencies.pipeline.isRunning) {
       response.status(409).json({ error: 'Arrête Bedrock et attends la fin des opérations pour garantir une archive cohérente.' });
@@ -553,16 +787,19 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     }
     try {
       const archive = await dependencies.worldManager.createWorldArchive(request.params.id);
-      response.setHeader('Content-Type', 'application/zip');
-      response.attachment(archive.fileName);
-      await streamPipeline(archive.stream, response);
+      await audit(request, 'world-export-requested', 'Téléchargement d’une archive de monde demandé.');
+      await streamAdminArchive(request, response, archive);
     } catch (error) {
+      if (response.headersSent || response.destroyed) {
+        if (!response.destroyed) response.destroy(error as Error);
+        return;
+      }
+      if (!currentPrincipal(request, response, 'admin')) return;
       if (error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      if (!response.headersSent) response.status(500).json({ error: (error as Error).message || 'Échec de l’export du monde.' });
-      else response.destroy(error as Error);
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de l’export du monde.') });
     }
   });
 
@@ -615,19 +852,21 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         dependencies.state.getSnapshot().activeConfig,
       );
       await audit(request, 'world-imported', `Monde « ${imported.name} » (${imported.id}) importé pour BDS ${version}.`);
-      response.status(201).json({ world: imported });
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.status(201).json({ world: redactWorldForRole(imported, principal.role) });
     } catch (error) {
       if (error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(400).json({ error: (error as Error).message || 'Archive de monde invalide.' });
+      response.status(400).json({ error: visibleUnexpectedError(request, error, 'Archive de monde invalide.') });
     } finally {
       await rm(uploadPath, { force: true }).catch(() => undefined);
     }
   });
 
-  router.patch('/worlds/:id', requireSameOrigin, async (request, response) => {
+  router.patch('/worlds/:id', requireSameOrigin, exclusiveConfiguration(async (request, response) => {
     const unavailable = stoppedForWorldMutation(dependencies);
     if (unavailable) {
       response.status(409).json({ error: unavailable });
@@ -641,14 +880,11 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         if (!record.version) throw new WorldManagerError('Associe d’abord ce monde à une version BDS avant de modifier ses options.', 409);
         const allowedVersions = new Set(dependencies.catalog.allowedVersionIds());
         allowedVersions.add(record.version);
-        const config = validateDeployConfiguration(request.body.configuration, allowedVersions);
+        const baselineAdmins = record.configuration?.adminXuids ?? dependencies.state.getSnapshot().activeConfig?.adminXuids;
+        const input = preserveAdminXuids(request.body.configuration, baselineAdmins, principal?.role);
+        const config = validateDeployConfiguration(input, allowedVersions);
         if (config.version !== record.version) throw new WorldManagerError('La version d’un monde existant est immuable.', 409);
         if (config.levelName !== record.folder) throw new WorldManagerError('Le dossier d’un monde existant ne peut pas être renommé depuis les propriétés.', 409);
-        const baselineAdmins = record.configuration?.adminXuids ?? dependencies.state.getSnapshot().activeConfig?.adminXuids;
-        if ((!baselineAdmins || !sameAdminXuids(config.adminXuids, baselineAdmins)) && !hasMinimumRole(principal?.role, 'admin')) {
-          response.status(403).json({ error: 'Le rôle administrateur est requis pour définir ou modifier les XUID opérateurs Bedrock.' });
-          return;
-        }
         if (dependencies.state.getSnapshot().activeConfig?.version === record.version
           && dependencies.state.getSnapshot().activeConfig?.levelName === record.folder) {
           await dependencies.pipeline.saveConfiguration(config);
@@ -660,8 +896,14 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         world = await dependencies.worldManager.renameWorld(request.params.id, request.body?.name);
         await audit(request, 'world-renamed', `Monde ${world.id} renommé en « ${world.name} ».`);
       }
-      response.json({ world });
+      const responsePrincipal = currentPrincipal(request, response);
+      if (!responsePrincipal) return;
+      response.json({ world: world ? redactWorldForRole(world, responsePrincipal.role) : world });
     } catch (error) {
+      if (error instanceof ProtectedConfigurationError) {
+        response.status(403).json({ error: error.message });
+        return;
+      }
       if (error instanceof DeployInProgressError || error instanceof ServerNotInstalledError || error instanceof ServerRunningError) {
         response.status(409).json({ error: error.message });
         return;
@@ -674,9 +916,9 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de la modification du monde.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de la modification du monde.') });
     }
-  });
+  }));
 
   router.post('/worlds/:id/assign', requireSameOrigin, async (request, response) => {
     const unavailable = stoppedForWorldMutation(dependencies);
@@ -689,17 +931,19 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       if (!dependencies.catalog.get(version)) throw new WorldManagerError('Cette version BDS ne figure pas dans le catalogue.');
       const world = await dependencies.worldManager.assignVersion(request.params.id, version);
       await audit(request, 'world-version-assigned', `Monde « ${world.name} » (${world.id}) associé à BDS ${version}.`);
-      response.json({ world });
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.json({ world: redactWorldForRole(world, principal.role) });
     } catch (error) {
       if (error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de l’association du monde à sa version.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de l’association du monde à sa version.') });
     }
   });
 
-  router.delete('/worlds/:id', requireAdmin, requireSameOrigin, async (request, response) => {
+  router.delete('/worlds/:id', requireAdmin, requireSameOrigin, exclusiveConfiguration(async (request, response) => {
     const unavailable = stoppedForWorldMutation(dependencies);
     if (unavailable) {
       response.status(409).json({ error: unavailable });
@@ -713,32 +957,31 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         await dependencies.state.setActiveConfig(null);
       }
       await audit(request, 'world-deleted', `Monde « ${record.name} » (${deleted.id}) supprimé définitivement.`);
+      if (!currentPrincipal(request, response, 'admin')) return;
       response.json({ deleted: true, id: deleted.id });
     } catch (error) {
+      if (!currentPrincipal(request, response, 'admin')) return;
       if (error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de la suppression du monde.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de la suppression du monde.') });
     }
-  });
+  }));
 
-  router.get('/logs', (_request, response) => {
+  router.get('/logs', requireAdmin, (_request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.json({ lines: dependencies.bedrockConsole.getRecentLines() });
   });
 
-  router.post('/configuration', requireSameOrigin, async (request, response) => {
+  router.post('/configuration', requireSameOrigin, exclusiveConfiguration(async (request, response) => {
     try {
       const principal = dependencies.auth.getPrincipal(request);
       const currentConfig = dependencies.state.getSnapshot().activeConfig;
       const allowedVersions = new Set(dependencies.catalog.allowedVersionIds());
       if (currentConfig?.version) allowedVersions.add(currentConfig.version);
-      const config = validateDeployConfiguration(request.body?.config, allowedVersions);
-      if ((!currentConfig || !sameAdminXuids(config.adminXuids, currentConfig.adminXuids)) && !hasMinimumRole(principal?.role, 'admin')) {
-        response.status(403).json({ error: 'Le rôle administrateur est requis pour définir ou modifier les XUID opérateurs Bedrock.' });
-        return;
-      }
+      const input = preserveAdminXuids(request.body?.config, currentConfig?.adminXuids, principal?.role);
+      const config = validateDeployConfiguration(input, allowedVersions);
       const activeWorld = currentConfig
         ? dependencies.worldManager.findByVersionAndFolder(currentConfig.version, currentConfig.levelName)
         : null;
@@ -752,8 +995,14 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       await dependencies.pipeline.saveConfiguration(config);
       if (activeWorld) await dependencies.worldManager.updateConfiguration(activeWorld.id, config);
       await audit(request, 'bedrock-configuration-saved', `Réglages Bedrock enregistrés (version ${config.version}, monde ${config.levelName}).`);
-      response.json({ saved: true, state: dependencies.state.getSnapshot() });
+      const responsePrincipal = currentPrincipal(request, response);
+      if (!responsePrincipal) return;
+      response.json({ saved: true, state: redactPanelStateForRole(dependencies.state.getSnapshot(), responsePrincipal.role) });
     } catch (error) {
+      if (error instanceof ProtectedConfigurationError) {
+        response.status(403).json({ error: error.message });
+        return;
+      }
       if (error instanceof DeployInProgressError || error instanceof ServerNotInstalledError || error instanceof ServerRunningError) {
         response.status(409).json({ error: error.message });
         return;
@@ -766,9 +1015,9 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de l’enregistrement des réglages.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de l’enregistrement des réglages.') });
     }
-  });
+  }));
 
   router.post('/playit/setup', requireSameOrigin, async (request, response) => {
     if (dependencies.tunnelProvider !== 'playit') {
@@ -778,11 +1027,15 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     try {
       dependencies.playitRunner.requestSetup();
       await audit(request, 'playit-setup-requested', 'Initialisation ou réclamation du tunnel Playit demandée.');
-      response.status(202).json({ accepted: true, playitSetup: dependencies.playitRunner.getSetupSnapshot() });
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.status(202).json({ accepted: true, playitSetup: redactPlayitSetup(dependencies.playitRunner.getSetupSnapshot(), principal.role) });
     } catch (error) {
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
       response.status(409).json({
-        error: (error as Error).message || 'Impossible de démarrer le setup Playit.',
-        playitSetup: dependencies.playitRunner.getSetupSnapshot(),
+        error: visibleUnexpectedError(request, error, 'Impossible de démarrer le setup Playit.'),
+        playitSetup: redactPlayitSetup(dependencies.playitRunner.getSetupSnapshot(), principal.role),
       });
     }
   });
@@ -795,32 +1048,34 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     try {
       dependencies.portwarpRunner.retry();
       await audit(request, 'portwarp-retry-requested', 'Relance de la connexion Portwarp demandée.');
-      response.status(202).json({ accepted: true, portwarpSetup: dependencies.portwarpRunner.getSetupSnapshot() });
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.status(202).json({ accepted: true, portwarpSetup: redactPortwarpSetup(dependencies.portwarpRunner.getSetupSnapshot(), principal.role) });
     } catch (error) {
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
       response.status(409).json({
-        error: (error as Error).message || 'Impossible de relancer Portwarp.',
-        portwarpSetup: dependencies.portwarpRunner.getSetupSnapshot(),
+        error: visibleUnexpectedError(request, error, 'Impossible de relancer Portwarp.'),
+        portwarpSetup: redactPortwarpSetup(dependencies.portwarpRunner.getSetupSnapshot(), principal.role),
       });
     }
   });
 
-  router.post('/deploy', requireSameOrigin, async (request, response) => {
+  router.post('/deploy', requireSameOrigin, exclusiveConfiguration(async (request, response) => {
     try {
       const principal = dependencies.auth.getPrincipal(request);
-      const server = dependencies.state.getSnapshot().server;
-      if (dependencies.bedrockConsole.isRunning || server.status === 'running') {
-        response.status(409).json({ error: 'Arrête Bedrock avant de modifier la configuration ou la version.' });
+      const unavailable = stoppedForWorldMutation(dependencies);
+      if (unavailable) {
+        response.status(409).json({ error: unavailable });
         return;
       }
-      const config = validateDeployConfiguration(request.body?.config, dependencies.catalog.allowedVersionIds());
-      const selection = parseWorldSelection(request.body?.world, config.levelName);
+      const requestedName = typeof request.body?.config?.levelName === 'string' ? request.body.config.levelName : '';
+      const selection = parseWorldSelection(request.body?.world, requestedName);
       const currentConfig = dependencies.state.getSnapshot().activeConfig;
       const existingTargetWorld = selection.mode === 'existing' ? dependencies.worldManager.getWorld(selection.id) : null;
       const baselineAdmins = existingTargetWorld?.configuration?.adminXuids ?? currentConfig?.adminXuids;
-      if ((!baselineAdmins || !sameAdminXuids(config.adminXuids, baselineAdmins)) && !hasMinimumRole(principal?.role, 'admin')) {
-        response.status(403).json({ error: 'Le rôle administrateur est requis pour définir ou modifier les XUID opérateurs Bedrock.' });
-        return;
-      }
+      const input = preserveAdminXuids(request.body?.config, baselineAdmins, principal?.role);
+      const config = validateDeployConfiguration(input, dependencies.catalog.allowedVersionIds());
       const resolved = await dependencies.worldManager.resolveForDeployment(config, selection);
       if (selection.mode === 'existing') {
         await dependencies.snapshots.createSnapshot(resolved.worldId, 'before-deploy');
@@ -832,12 +1087,18 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         dependencies.pipeline.start(resolved.configuration);
       }
       await audit(request, 'bedrock-deploy-started', `Déploiement ${resolved.configuration.version}; monde ${resolved.worldId}.`);
+      const responsePrincipal = currentPrincipal(request, response);
+      if (!responsePrincipal) return;
       response.status(202).json({
         accepted: true,
         worldId: resolved.worldId,
-        state: dependencies.state.getSnapshot(),
+        state: redactPanelStateForRole(dependencies.state.getSnapshot(), responsePrincipal.role),
       });
     } catch (error) {
+      if (error instanceof ProtectedConfigurationError) {
+        response.status(403).json({ error: error.message });
+        return;
+      }
       if (error instanceof DeployInProgressError) {
         response.status(409).json({ error: error.message });
         return;
@@ -846,13 +1107,17 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         response.status(400).json({ error: error.message });
         return;
       }
-      if (error instanceof WorldManagerError || error instanceof SnapshotManagerError) {
+      if (error instanceof SnapshotManagerError) {
+        response.status(error.statusCode).json({ error: visibleUnexpectedError(request, error, 'Échec de la demande de déploiement.') });
+        return;
+      }
+      if (error instanceof WorldManagerError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de la demande de déploiement.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de la demande de déploiement.') });
     }
-  });
+  }));
 
   router.post('/chatbot/link', requireSameOrigin, async (request, response) => {
     if (request.body?.confirm !== 'I_CONFIRM_MICROSOFT_DEVICE_AUTH') {
@@ -862,9 +1127,13 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     try {
       await dependencies.chatbot.startUserApprovedLink();
       await audit(request, 'chatbot-link-started', 'Flux d’association Microsoft Device Code du chatbot démarré.');
-      response.status(202).json({ accepted: true, chatbot: dependencies.chatbot.getSnapshot() });
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.status(202).json({ accepted: true, chatbot: redactChatbot(dependencies.chatbot.getSnapshot(), principal.role) });
     } catch (error) {
-      response.status(409).json({ error: (error as Error).message || 'Impossible de démarrer le chatbot.' });
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.status(409).json({ error: visibleUnexpectedError(request, error, 'Impossible de démarrer le chatbot.') });
     }
   });
 
@@ -872,7 +1141,9 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     try {
       await dependencies.chatbot.cancelUserApprovedLink();
       await audit(request, 'chatbot-link-cancelled', 'Flux d’association du chatbot annulé.');
-      response.json({ cancelled: true, chatbot: dependencies.chatbot.getSnapshot() });
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.json({ cancelled: true, chatbot: redactChatbot(dependencies.chatbot.getSnapshot(), principal.role) });
     } catch {
       response.status(500).json({ error: 'Impossible d’annuler le flux du chatbot.' });
     }
@@ -886,13 +1157,15 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     try {
       await dependencies.chatbot.unlinkAccount();
       await audit(request, 'chatbot-account-unlinked', 'Profil Microsoft dédié du chatbot dissocié et purgé.');
-      response.json({ unlinked: true, chatbot: dependencies.chatbot.getSnapshot() });
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
+      response.json({ unlinked: true, chatbot: redactChatbot(dependencies.chatbot.getSnapshot(), principal.role) });
     } catch {
       response.status(500).json({ error: 'Impossible de supprimer le profil privé du chatbot.' });
     }
   });
 
-  router.post('/start', requireSameOrigin, async (_request, response) => {
+  router.post('/start', requireSameOrigin, exclusiveConfiguration(async (_request, response) => {
     try {
       if (dependencies.bedrockConsole.isRunning || dependencies.state.getSnapshot().server.status === 'running') {
         response.status(409).json({ error: 'Bedrock est déjà en ligne.' });
@@ -903,34 +1176,38 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       await dependencies.recovery.prepareManualStart();
       dependencies.pipeline.startExisting();
       await audit(_request, 'bedrock-start-requested', 'Démarrage manuel demandé.');
+      const principal = currentPrincipal(_request, response);
+      if (!principal) return;
       response.status(202).json({
         accepted: true,
-        state: dependencies.state.getSnapshot(),
+        state: redactPanelStateForRole(dependencies.state.getSnapshot(), principal.role),
       });
     } catch (error) {
       if (error instanceof DeployInProgressError || error instanceof ServerNotInstalledError || error instanceof WorldManagerError) {
         response.status(error instanceof WorldManagerError ? error.statusCode : 409).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de la demande de démarrage.' });
+      response.status(500).json({ error: visibleUnexpectedError(_request, error, 'Échec de la demande de démarrage.') });
     }
-  });
+  }));
 
   router.post('/stop', requireSameOrigin, async (request, response) => {
     try {
       await dependencies.recovery.prepareManualStop();
       await dependencies.pipeline.stop();
       await audit(request, 'bedrock-stop-requested', 'Arrêt manuel demandé; reprise automatique désactivée pour cet arrêt.');
+      const principal = currentPrincipal(request, response);
+      if (!principal) return;
       response.status(200).json({
         stopped: true,
-        state: dependencies.state.getSnapshot(),
+        state: redactPanelStateForRole(dependencies.state.getSnapshot(), principal.role),
       });
     } catch (error) {
       if (error instanceof DeployInProgressError) {
         response.status(409).json({ error: error.message });
         return;
       }
-      response.status(500).json({ error: (error as Error).message || 'Échec de l’arrêt du serveur.' });
+      response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de l’arrêt du serveur.') });
     }
   });
 

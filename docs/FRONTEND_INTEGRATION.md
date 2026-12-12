@@ -14,19 +14,19 @@ The reference is a client-side prototype. Its `src/data/mockPanelData.ts`, `src/
 
 `index.html` loads `src/main.tsx` → `src/App.tsx` → the existing authenticated `LivePanelView`. Its section navigation currently uses URL hashes. Express in `server.ts` remains the application server: it mounts the existing authentication and server API routers, embeds Vite in development, and serves `dist/` with an `index.html` fallback in production. The existing console bridge upgrades `/api/server/console` on the same server. `demo.html` and `src/demo/` are a separate, explicitly simulated, same-origin build entry pending removal in Step 3F; their CSP blocks connections and forms, but is not a malicious-script sandbox.
 
-The approved interface has **not** yet been integrated by Step 3A. The existing live panel and its current features remain in place. No backend routes, server configuration, authentication behavior, browser storage or production data are changed here.
+The approved interface was **not** integrated in Step 3A. The existing live panel remains in place; the local Step 3B changes harden its API and session boundary without importing the reference simulation. Browser-local Pixel Studio projects and exports are not deleted.
 
 ## Integration shape
 
 1. Adapt the pinned frontend's visual components and interactions to the existing live entry rather than replacing `server.ts` or copying its simulated `App` and state wholesale. Preserve the reference layout and interaction details while supplying actual backend data and truthful unavailable/error states.
-2. Centralize browser requests around the existing same-origin `/api/auth` and `/api/server` contracts, inspected in `src/routes/` and `src/types/backend.ts`. Reuse the existing session cookie and server-side role checks; the prototype role picker must never grant authority. Resolve the real account password requirements without weakening them. The WebSocket uses the current origin and `/api/server/console`, not browser-facing localhost.
+2. Reuse the Step 3B same-origin client and the real `/api/auth` and `/api/server` contracts, inspected in `src/routes/` and `src/types/backend.ts`. The existing session cookie and server-side role checks remain authoritative; the prototype role picker must never grant authority. Named-account passwords remain 12–128 characters. The WebSocket uses the page origin and `/api/server/console`, not browser-facing localhost.
 3. Keep hash navigation or deliberately adapt routing without breaking Express's API mounts, production SPA fallback, development middleware, direct navigation or mobile navigation. No independent Vite server or duplicate backend is required.
 4. Connect each view to the existing service first: status/monitoring/worlds/players/snapshots for overview; catalog, configuration and deployment for deploy; world/pack/snapshot services for worlds; network checks and diagnostics for diagnostics; settings, recovery, players and audit for operations; the authenticated console bridge for console. Examine the exact response and permission for each action. An accepted request or a write to stdin is not confirmation of completed execution.
 5. Implement genuinely missing capabilities only where supported and tested. World switching needs backend authorization, confirmation, coordination, backups, bounded recovery and evidence of the running world before success. Individual player ping remains unavailable unless a reliable player-specific source is established; endpoint probes are not player ping.
-6. Enforce administrator-only raw console and XUID data **on the backend before exposing them in a new view**. Previous audit findings on current log/XUID exposure, diagnostic redaction, command privileges and forwarded-header trust are not fixed by this foundation. Fix and test the relevant HTTP and WebSocket boundaries rather than relying on hidden controls.
+6. Preserve and test the Step 3B backend restrictions on raw console, XUIDs, diagnostic exports, operator commands and forwarded headers when adding any new view or endpoint. Hidden controls are not authorization, and unreviewed free-form fields or new routes can reintroduce disclosure.
 7. Remove the old demo and Pixel Studio in their authorized cleanup step, preserving shared Bedrock chatbot AI dependencies and `PixelArtSwitch`. Do not clear browser storage or delete existing local Pixel Studio projects or exports.
 
-The reference and target declare compatible versions of React, Vite, the Vite React/Tailwind plugins, fonts, icon libraries and motion. The reference additionally declares `tailwindcss` directly as a development dependency; the target currently resolves it transitively through `@tailwindcss/vite`. Reassess direct dependency needs when porting; Step 3A adds or updates no dependencies. The existing lockfile remains authoritative.
+The reference and target declare compatible versions of React, Vite, the Vite React/Tailwind plugins, fonts, icon libraries and motion. Both declare `tailwindcss` directly. Reassess dependency needs when porting; the existing lockfile remains authoritative.
 
 ## Build-time simulation tripwire
 
@@ -34,8 +34,28 @@ The reference and target declare compatible versions of React, Vite, the Vite Re
 
 This check does **not** scan inline or renamed simulations or runtime imports the bundler cannot resolve. It does not prove that operational values are real, enforce RBAC, or cover Vite's development server. Code review and feature-specific tests remain necessary. It is not a security sandbox and does not remove the existing demo.
 
+## Step 3B local security boundary
+
+The existing panel now uses `src/api/` for same-origin requests and server-derived session roles. JSON reads are bounded, selected status/world/player/socket payloads are runtime-validated, and stale responses are discarded after a principal change. Reads time out; most mutations deliberately do not, because aborting the browser request cannot roll back an accepted server action. A 401 clears private UI state; role changes clear it and dismiss outstanding confirmations. Client checks are presentation only.
+
+Raw console lines, XUIDs, audit/diagnostic exports, and world/snapshot downloads require admin/owner on the server. Operators may issue only the documented small command allowlist, see world seeds, and use setup/device codes; viewers cannot. Non-admin configuration writes preserve administrator XUIDs from server-side state or fail closed if no baseline exists. In-process HTTP configuration operations are serialized and conflicting background deployment/world operations are refused; this is not protection from arbitrary external writers. A request already accepted can still finish if its role is changed while work is underway. Selected sensitive responses recheck the current role after async work, and active archive streams stop on demotion.
+
+Diagnostic schema 2 omits logs and free-form error strings by selecting fields rather than relying on regex redaction. Metrics and timestamps remain sensitive, and archives may contain player data. Non-admin responses redact selected error details, roster identifiers and server-directory paths; arbitrary user-controlled names or other fields are not guaranteed anonymous. Configure explicit trusted proxy peer IP/CIDRs before restarting a proxied installation: legacy positive hop counts are ignored, and the trusted edge must replace forwarded headers. See [architecture](ARCHITECTURE.md#3-security--rbac-model) and README for migration details.
+
+### Verification
+
+`npm run lint`, `npm test` and `npm run build` exercise the standard local checks. For optional real-browser regression coverage, install `playwright-core` separately and provide an existing Chromium executable. This test is not part of the default CI suite; it uses a temporary project/data directory, random test credentials, a non-executable Bedrock fixture and a missing tunnel binary. It does not start a real Bedrock server or modify the checkout's `.env`:
+
+```sh
+npm install --prefix /tmp/ncraft-browser --no-save --package-lock=false --ignore-scripts playwright-core@1.66.0
+NCRAFT_PLAYWRIGHT_MODULE=/tmp/ncraft-browser/node_modules/playwright-core/index.mjs \
+NCRAFT_BROWSER_EXECUTABLE=/path/to/chromium node tests/browserSession.smoke.mjs
+```
+
+If Chromium needs additional shared libraries, set `NCRAFT_BROWSER_LIB_PATH` for that test. Its temporary HTTP panel listens on a random port; run it only in a trusted local/test environment. The smoke test covers account creation, operator settings submission with preserved XUIDs, cancelled refreshes, role-change responses and dialogs, and live revocation. It does not establish production proxy, real Bedrock, or public-network behavior.
+
 ## Owner decisions and release gates
 
 - New servers are to use `online-mode=false`; existing servers retain their current value. Implement this only in the later creation flow, with a clear warning about disabled Xbox authentication and impersonation risk. Step 3A does not change a default or rewrite any installation.
 - Audit/diagnostic retention, a separate Bedrock test environment, and downloaded Bedrock artifact verification policy remain undecided. Preserve existing safe behavior, avoid destructive retention changes, and do not claim live Bedrock or production verification. Do not weaken archive validation or execute unverified binaries in production.
-- Future checkpoints must test affected features, inspect the diff, commit, push only the designated integration branch and verify the exact remote commit before proceeding. Step 3B requires separate owner authorization after the 3A report.
+- Future checkpoints must test affected features, inspect the diff, commit, push only the designated integration branch and verify the exact remote commit before proceeding. Step 3B is local only until the owner establishes that a branch push is safe and authorizes it; no subsequent step is implied.

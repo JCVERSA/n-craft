@@ -11,13 +11,13 @@ import { buildChildEnvironment } from '../childEnvironment.ts';
 import type { AuditLog } from '../audit.ts';
 import {
   hasMinimumRole,
-  isPrivilegedConsoleCommand,
+  isOperatorConsoleCommandAllowed,
   redactPanelStateForRole,
   type PanelAuthService,
 } from '../auth.ts';
 import type { StateStore } from '../state.ts';
 import type { ConsoleLog, LogLevel } from '../types/backend.ts';
-import { isHttpsRequest, isSameOriginRequest } from '../security.ts';
+import { isHttpsRequest, isSameOriginRequest, type ProxyTrustFunction } from '../security.ts';
 import { parsePlayerLifecycleDetails } from './playerTracker.ts';
 
 const MAX_RECENT_LINES = 500;
@@ -472,6 +472,7 @@ export function attachConsoleWebSocket(
   bedrockConsole: BedrockConsole,
   stateStore: StateStore,
   audit?: Pick<AuditLog, 'record'>,
+  trustProxy?: ProxyTrustFunction,
 ): { close: () => Promise<void> } {
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
 
@@ -492,11 +493,11 @@ export function attachConsoleWebSocket(
     // WebSocket upgrades do not pass through Express middleware. Re-check HTTPS,
     // the HttpOnly session cookie, and Origin before accepting the upgrade.
     const requestLike = request as unknown as import('express').Request;
-    if (process.env.NODE_ENV === 'production' && !isHttpsRequest(requestLike)) {
+    if (process.env.NODE_ENV === 'production' && !isHttpsRequest(requestLike, trustProxy)) {
       return sendUpgradeError(socket, 403, 'HTTPS required');
     }
     if (!auth.getPrincipal(requestLike)) return sendUpgradeError(socket, 401, 'Authentication required');
-    if (!isSameOriginRequest(requestLike)) return sendUpgradeError(socket, 403, 'Invalid origin');
+    if (!isSameOriginRequest(requestLike, trustProxy)) return sendUpgradeError(socket, 403, 'Invalid origin');
 
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
       webSocketServer.emit('connection', webSocket, request);
@@ -522,11 +523,14 @@ export function attachConsoleWebSocket(
     }
     send({
       type: 'snapshot',
-      lines: bedrockConsole.getRecentLines(),
+      lines: hasMinimumRole(initialPrincipal.role, 'admin') ? bedrockConsole.getRecentLines() : [],
       state: redactPanelStateForRole(stateStore.getSnapshot(), initialPrincipal.role),
     });
 
-    const onLine = (line: ConsoleLog) => send({ type: 'line', line });
+    const onLine = (line: ConsoleLog) => {
+      const current = auth.getPrincipal(requestLike);
+      if (current && hasMinimumRole(current.role, 'admin')) send({ type: 'line', line });
+    };
     const onState = (state: ReturnType<StateStore['getSnapshot']>) => {
       const current = auth.getPrincipal(requestLike);
       if (!current) {
@@ -536,17 +540,25 @@ export function attachConsoleWebSocket(
       send({ type: 'state', state: redactPanelStateForRole(state, current.role) });
     };
     const unsubscribeSessions = auth.onSessionChange(() => {
-      if (!auth.getPrincipal(requestLike) && webSocket.readyState === WebSocket.OPEN) {
-        webSocket.close(4401, 'Session expired');
-      }
+      const current = auth.getPrincipal(requestLike);
+      if (webSocket.readyState !== WebSocket.OPEN) return;
+      if (!current) webSocket.close(4401, 'Session expired');
+      else if (current.role !== initialPrincipal.role) webSocket.close(4403, 'Permissions changed');
     });
     bedrockConsole.on('line', onLine);
     stateStore.on('change', onState);
+    const sessionTimer = setInterval(() => {
+      if (!auth.getPrincipal(requestLike) && webSocket.readyState === WebSocket.OPEN) {
+        webSocket.close(4401, 'Session expired');
+      }
+    }, 30_000);
+    sessionTimer.unref();
 
     let cleanedUp = false;
     const cleanup = () => {
       if (cleanedUp) return;
       cleanedUp = true;
+      clearInterval(sessionTimer);
       unsubscribeSessions();
       bedrockConsole.removeListener('line', onLine);
       stateStore.removeListener('change', onState);
@@ -575,8 +587,8 @@ export function attachConsoleWebSocket(
         return;
       }
       const trimmed = command.trim();
-      if (isPrivilegedConsoleCommand(trimmed) && !hasMinimumRole(principal.role, 'admin')) {
-        send({ type: 'error', error: 'Le rôle administrateur est requis pour gérer les privilèges Bedrock.' });
+      if (!hasMinimumRole(principal.role, 'admin') && !isOperatorConsoleCommandAllowed(trimmed)) {
+        send({ type: 'error', error: 'Le rôle administrateur est requis pour cette commande Bedrock.' });
         return;
       }
       if (!bedrockConsole.sendCommand(trimmed)) {
@@ -584,7 +596,7 @@ export function attachConsoleWebSocket(
         return;
       }
       if (audit) {
-        void audit.record(principal, 'bedrock-console-command', `Commande console exécutée : ${trimmed.slice(0, 160)}`).catch(() => undefined);
+        void audit.record(principal, 'bedrock-console-command', 'Commande transmise à stdin Bedrock ; résultat non confirmé.').catch(() => undefined);
       }
     });
 

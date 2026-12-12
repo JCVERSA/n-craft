@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { open, lstat, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import yazl from 'yazl';
 import type {
@@ -483,7 +483,7 @@ export class BedrockSnapshotManager {
     }));
   }
 
-  async getArchive(id: string): Promise<{ fileName: string; stream: NodeJS.ReadableStream }> {
+  async getArchive(id: string): Promise<{ fileName: string; stream: Readable }> {
     if (!isUuid(id)) throw new SnapshotManagerError('Identifiant de snapshot invalide.');
     const record = this.records.find((candidate) => candidate.id === id);
     if (!record) throw new SnapshotManagerError('Snapshot introuvable.', 404);

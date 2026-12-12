@@ -138,7 +138,10 @@ test('viewer status omits temporary integration credentials while operators can 
   assert.equal(operatorStatus.portwarpSetup.userCode, 'TEST-CODE');
   assert.equal(operatorStatus.chatbot.deviceCode.userCode, 'MS-TEST-CODE');
   assert.equal(operatorStatus.state.activeConfig.seed, 'secret-world-seed');
-  assert.deepEqual(operatorStatus.state.activeConfig.adminXuids, ['2535412894129841']);
+  assert.deepEqual(operatorStatus.state.activeConfig.adminXuids, [], 'operators cannot read administrator XUIDs');
+  const operatorWorlds = await (await fetch(`${origin}/api/server/worlds`, { headers: { cookie: operatorCookie } })).json() as Record<string, any>;
+  assert.equal(operatorWorlds.worlds[0].seed, 'secret-world-seed');
+  assert.deepEqual(operatorWorlds.worlds[0].configuration.adminXuids, []);
 });
 
 test('Pixel Studio generation and animation require operator role, not merely a session', async (context) => {

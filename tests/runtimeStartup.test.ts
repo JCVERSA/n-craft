@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { parseStatusResponse, parseVersionList, parseWorldList } from '../src/api/contracts.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 async function freePort(): Promise<number> {
@@ -69,7 +70,9 @@ test('isolated startup applies staged settings, honors host overrides and detect
     return { get, put };
   };
   let api = await launch(true);
-  assert.equal((await api.get('status')).tunnelProvider, 'portwarp');
+  assert.equal(parseStatusResponse(await api.get('status')).tunnelProvider, 'portwarp');
+  assert.ok(parseVersionList(await api.get('versions')).versions.length > 0);
+  assert.deepEqual(parseWorldList(await api.get('worlds')).worlds, []);
   assert.ok(!(await api.get('settings/runtime')).externallyConfigured.includes('TUNNEL_PROVIDER'));
   const save = await api.put({ provider: 'playit', restartTime: '05:15' }); assert.equal(save.status, 200);
   assert.equal((await api.get('status')).scheduler.time, '04:00');
