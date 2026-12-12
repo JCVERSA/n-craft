@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -111,6 +111,25 @@ async function terminate(child: ChildProcess) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   child.kill('SIGTERM'); await waitExit(child);
   if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await waitExit(child); }
+}
+async function startCopiedSleep(executable: string, cwd: string, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
+  // Recent GNU coreutils installations use one multi-call executable that
+  // dispatches on argv[0], even when /bin/sleep is copied to another name.
+  const child = spawn(executable, ['300'], { argv0: 'sleep', cwd, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+  try {
+    await once(child, 'spawn');
+    await delay(100);
+    assert.equal(child.exitCode, null, `sleep fixture exited early: ${stderr}`);
+    assert.equal(child.signalCode, null, `sleep fixture was killed early: ${stderr}`);
+    assert.ok(child.pid, 'sleep fixture has a PID');
+    assert.equal(await readlink(`/proc/${child.pid}/exe`), await realpath(executable));
+    return child;
+  } catch (error) {
+    await terminate(child);
+    throw error;
+  }
 }
 async function ready(child: ChildProcess) {
   assert.ok(child.stdout);
@@ -272,8 +291,7 @@ test('active recorded optional binary is retained without stopping an unrelated 
   let unrelated: ChildProcess | undefined;
   try {
     const binary = await recorded(f, 'pwrp', await readFile('/bin/sleep'));
-    unrelated = spawn(binary, ['30'], { cwd: f.outside, env: f.env, stdio: 'ignore' });
-    await delay(100);
+    unrelated = await startCopiedSleep(binary, f.outside, f.env);
     const result = run(f, ['uninstall', '--purge', '--yes']);
     assert.equal(result.status, 0, result.stderr);
     assert.match(`${result.stdout}${result.stderr}`, /potentiellement utilisé/);
@@ -328,14 +346,9 @@ test('a process using this clone and an external Bedrock orphan block deletion w
     const binary = path.join(server, 'bedrock_server'); await copyFile('/bin/sleep', binary); await chmod(binary, 0o755);
     await writeFile(path.join(f.app, '.env'), `PANEL_TOKEN=${secret}\nBEDROCK_SERVER_DIR=${server}\n`);
     process1 = spawn('/bin/sleep', ['300'], { cwd: f.app, env: f.env, stdio: 'ignore' });
-    process2 = spawn(binary, ['300'], { cwd: server, env: f.env, stdio: ['ignore', 'ignore', 'pipe'] });
-    let orphanStderr = '';
-    process2.stderr?.on('data', (chunk) => { orphanStderr += String(chunk); });
-    await Promise.all([once(process1, 'spawn'), once(process2, 'spawn')]);
-    await delay(100);
+    await once(process1, 'spawn');
+    process2 = await startCopiedSleep(binary, server, f.env);
     assert.equal(process1.exitCode, null, 'in-clone process exited before the check');
-    assert.equal(process2.exitCode, null, `Bedrock fixture exited before the check: ${orphanStderr}`);
-    assert.equal(process2.signalCode, null, `Bedrock fixture was killed before the check: ${orphanStderr}`);
     const result = run(f, ['uninstall', '--purge', '--yes']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /processus non gérés/);
@@ -467,8 +480,7 @@ test('an unrelated ttyd-like process outside the clone is never stopped', async 
   try {
     const executable = path.join(f.outside, 'ttyd');
     await copyFile('/bin/sleep', executable); await chmod(executable, 0o755);
-    ttyd = spawn(executable, ['30'], { cwd: f.outside, env: f.env, stdio: 'ignore' });
-    await delay(100);
+    ttyd = await startCopiedSleep(executable, f.outside, f.env);
     const result = run(f, ['uninstall', '--yes']);
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotThrow(() => process.kill(ttyd!.pid!, 0));
