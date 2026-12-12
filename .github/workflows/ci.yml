@@ -40,7 +40,34 @@ jobs:
         run: npm run lint
 
       - name: Test
-        run: npm test
+        id: test
+        shell: bash
+        run: npm test 2>&1 | tee "$RUNNER_TEMP/ncraft-test-output.log"
+
+      # Surface failing TAP diagnostics as annotations as well as in the full log.
+      - name: Annotate test failures
+        if: ${{ failure() && steps.test.outcome == 'failure' }}
+        shell: bash
+        run: |
+          node --input-type=module - "$RUNNER_TEMP/ncraft-test-output.log" <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const lines = readFileSync(process.argv[2], 'utf8').split(/\r?\n/);
+          const failures = [];
+          for (let index = 0; index < lines.length; index += 1) {
+            if (!/^not ok \d+ - /.test(lines[index])) continue;
+            const diagnostic = [lines[index]];
+            for (let next = index + 1; next < lines.length; next += 1) {
+              diagnostic.push(lines[next]);
+              if (/^\s*\.\.\.$/.test(lines[next]) || diagnostic.length >= 35) break;
+            }
+            failures.push(diagnostic.join('\n').slice(0, 12000));
+          }
+          if (!failures.length) failures.push(lines.slice(-30).join('\n').slice(-12000));
+          for (const text of failures.slice(0, 10)) {
+            const escaped = text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+            console.log(`::error title=Test failure::${escaped}`);
+          }
+          NODE
 
       - name: Build
         run: npm run build
