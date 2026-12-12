@@ -112,18 +112,18 @@ async function terminate(child: ChildProcess) {
   child.kill('SIGTERM'); await waitExit(child);
   if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await waitExit(child); }
 }
-async function startCopiedSleep(executable: string, cwd: string, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
-  // Recent GNU coreutils installations use one multi-call executable that
-  // dispatches on argv[0], even when /bin/sleep is copied to another name.
-  const child = spawn(executable, ['300'], { argv0: 'sleep', cwd, env, stdio: ['ignore', 'ignore', 'pipe'] });
+async function startCopiedProcess(executable: string, cwd: string, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
+  // The copied Bash binary stays alive in its read builtin with stdin open.
+  // Unlike some multi-call /bin/sleep binaries, Bash supports arbitrary names.
+  const child = spawn(executable, ['-c', 'read -r'], { cwd, env, stdio: ['pipe', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr?.on('data', (chunk) => { stderr += String(chunk); });
   try {
     await once(child, 'spawn');
     await delay(100);
-    assert.equal(child.exitCode, null, `sleep fixture exited early: ${stderr}`);
-    assert.equal(child.signalCode, null, `sleep fixture was killed early: ${stderr}`);
-    assert.ok(child.pid, 'sleep fixture has a PID');
+    assert.equal(child.exitCode, null, `process fixture exited early: ${stderr}`);
+    assert.equal(child.signalCode, null, `process fixture was killed early: ${stderr}`);
+    assert.ok(child.pid, 'process fixture has a PID');
     assert.equal(await readlink(`/proc/${child.pid}/exe`), await realpath(executable));
     return child;
   } catch (error) {
@@ -290,8 +290,8 @@ test('active recorded optional binary is retained without stopping an unrelated 
   const f = await fixture();
   let unrelated: ChildProcess | undefined;
   try {
-    const binary = await recorded(f, 'pwrp', await readFile('/bin/sleep'));
-    unrelated = await startCopiedSleep(binary, f.outside, f.env);
+    const binary = await recorded(f, 'pwrp', await readFile('/bin/bash'));
+    unrelated = await startCopiedProcess(binary, f.outside, f.env);
     const result = run(f, ['uninstall', '--purge', '--yes']);
     assert.equal(result.status, 0, result.stderr);
     assert.match(`${result.stdout}${result.stderr}`, /potentiellement utilisé/);
@@ -343,11 +343,11 @@ test('a process using this clone and an external Bedrock orphan block deletion w
   try {
     await makeLauncher(f);
     const server = path.join(f.outside, 'server'); await mkdir(server);
-    const binary = path.join(server, 'bedrock_server'); await copyFile('/bin/sleep', binary); await chmod(binary, 0o755);
+    const binary = path.join(server, 'bedrock_server'); await copyFile('/bin/bash', binary); await chmod(binary, 0o755);
     await writeFile(path.join(f.app, '.env'), `PANEL_TOKEN=${secret}\nBEDROCK_SERVER_DIR=${server}\n`);
     process1 = spawn('/bin/sleep', ['300'], { cwd: f.app, env: f.env, stdio: 'ignore' });
     await once(process1, 'spawn');
-    process2 = await startCopiedSleep(binary, server, f.env);
+    process2 = await startCopiedProcess(binary, server, f.env);
     assert.equal(process1.exitCode, null, 'in-clone process exited before the check');
     const result = run(f, ['uninstall', '--purge', '--yes']);
     assert.notEqual(result.status, 0);
@@ -479,8 +479,8 @@ test('an unrelated ttyd-like process outside the clone is never stopped', async 
   let ttyd: ChildProcess | undefined;
   try {
     const executable = path.join(f.outside, 'ttyd');
-    await copyFile('/bin/sleep', executable); await chmod(executable, 0o755);
-    ttyd = await startCopiedSleep(executable, f.outside, f.env);
+    await copyFile('/bin/bash', executable); await chmod(executable, 0o755);
+    ttyd = await startCopiedProcess(executable, f.outside, f.env);
     const result = run(f, ['uninstall', '--yes']);
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotThrow(() => process.kill(ttyd!.pid!, 0));
