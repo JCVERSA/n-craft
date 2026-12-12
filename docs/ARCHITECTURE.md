@@ -39,6 +39,8 @@ Missing builds/dependencies/tokens, unrelated invalid configuration, or applicat
 
 ## 2. Frontend Module Structure
 
+The [frontend integration foundation](FRONTEND_INTEGRATION.md) records the newer reference commit, planned integration boundaries, and unresolved security findings.
+
 - `src/App.tsx` — Mounts `DialogProvider` (`NebulaModal`) and `LivePanelView`.
 - `src/views/LivePanelView.tsx` — Session lifecycle, status/world polling, `/api/server/console` WebSocket client (including immediate logout on close code `4401`), hash-synced navigation, and lazy tab orchestration. Failed status reads clear live state instead of showing invented values.
 - `src/components/LiveDashboardShell.tsx` — Responsive authenticated navigation, real role/account, real alerts, search, and local display preferences; no prototype role switching.
@@ -60,6 +62,8 @@ Missing builds/dependencies/tokens, unrelated invalid configuration, or applicat
 
 ## 3. Security & RBAC Model
 
+> **Known gaps pending remediation:** authenticated viewers can currently receive raw console lines via REST and WebSocket, player XUIDs can appear in roster responses and derived identifiers, and operators can receive administrator XUIDs. `reload` is not currently classified as a privileged console command. When proxy trust is enabled, forwarded host/protocol handling also needs socket-peer validation. Do not treat the current behavior as satisfying the requested administrator-only console/XUID policy; see [the integration foundation](FRONTEND_INTEGRATION.md).
+
 ### Settings persistence and safety
 
 - `src/runtimeSettings.ts` keeps only the five non-secret provider/restart overrides and per-key `.env` fingerprints in a mode-0600 `DATA_DIR/.ncraft-runtime-settings.json` sidecar. Host-supplied variables win; changed `.env` keys suspend only their corresponding overrides. Null resets the override. Ambiguous dotenv syntax, vaults, shared/symlinked files, and manager/uninstall lock conflicts fail closed. Settings are staged until startup; provider selection does not install or authenticate a tunnel. Managed Localtonet migration provenance is passed over an inherited FIFO, not trusted from an environment marker alone; on unavailable `/proc` it fails closed as an external override. Existing direct-start legacy migration still applies when no dashboard override is active.
@@ -75,8 +79,8 @@ Missing builds/dependencies/tokens, unrelated invalid configuration, or applicat
 - **Live revocation**: `PanelAuthService.onSessionChange` notifies active `/api/server/console` WebSockets whenever a session is logged out, deleted, or re-roled; revoked sockets close immediately with code `4401`.
 
 ### Role Enforcement & Redaction
-- **`viewer`**: Read-only access. World `seed`s, `adminXuids`, observed admin lists (`GET /api/server/players`), and ephemeral setup/claim codes (Portwarp, Playit, Microsoft device code) are redacted across REST and WebSocket payloads. Cannot download `.mcworld` exports or snapshots, send console commands, or invoke Pixel Studio AI.
-- **`operator`**: Operational control (start/stop, deploy, gameplay settings, world import/rename/export, manual snapshot creation & download, standard console commands, tunnel/chatbot linking, Pixel Studio AI). Cannot delete worlds, modify `adminXuids`, restore/delete/schedule snapshots, import/activate Bedrock packs, edit crash-recovery/monitoring settings, or send privileged console commands (`op`, `deop`, `allowlist`, `whitelist`, `permission`, `reload`).
+- **`viewer`**: Read-only access. World `seed`s, configuration `adminXuids`, the separate admin list in `GET /api/server/players`, and ephemeral setup/claim codes (Portwarp, Playit, Microsoft device code) are redacted in the relevant payloads. As noted above, player XUIDs and raw console lines are not fully restricted. A viewer cannot download `.mcworld` exports or snapshots, send console commands, or invoke Pixel Studio AI.
+- **`operator`**: Operational control (start/stop, deploy, gameplay settings, world import/rename/export, manual snapshot creation & download, standard console commands, tunnel/chatbot linking, Pixel Studio AI). Cannot delete worlds, modify `adminXuids`, restore/delete/schedule snapshots, import/activate Bedrock packs, edit crash-recovery/monitoring settings, or send commands currently classified as privileged (`op`, `deop`, `allowlist`, `whitelist`, `permission`, `permissions`). The command filter does not currently classify `reload` as privileged.
 - **`admin`**: Full server, world, pack, snapshot, recovery, monitoring, `adminXuids`, privileged console, and audit-log access.
 - **`owner`**: All `admin` privileges plus creating, re-roling, and deleting panel user accounts.
 
