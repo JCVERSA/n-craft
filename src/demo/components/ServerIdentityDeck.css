@@ -1,0 +1,239 @@
+/*
+ * Adapted notched concave-corner card architecture for Nebula Craft Midnight Purple
+ */
+
+.nc-identity-deck {
+  --nc-deck-bg: #15111f;
+  --nc-deck-footer: #1c1728;
+  --nc-deck-accent: #2c2140;
+  --nc-deck-rim: rgba(167, 139, 250, 0.22);
+  --nc-deck-notch-ink: #f3eefc;
+  --nc-deck-border: 3px;
+  --nc-deck-radius: 22px;
+  --nc-deck-notch-h: 34px;
+  --nc-deck-notch-w: 124px;
+  position: relative;
+  border-radius: var(--nc-deck-radius);
+  background-color: var(--nc-deck-bg);
+  color: #f3eefc;
+  overflow: hidden;
+  box-shadow:
+    0 16px 36px -12px rgba(0, 0, 0, 0.65),
+    0 0 0 var(--nc-deck-border) var(--nc-deck-accent),
+    0 0 0 calc(var(--nc-deck-border) + 1px) var(--nc-deck-rim);
+  transition: box-shadow 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.nc-identity-deck[data-tone='magma'] {
+  --nc-deck-accent: #332216;
+  --nc-deck-rim: rgba(255, 184, 117, 0.28);
+  --nc-deck-notch-ink: #ffe7cb;
+}
+
+.nc-identity-deck[data-tone='danger'] {
+  --nc-deck-accent: #361924;
+  --nc-deck-rim: rgba(255, 143, 146, 0.3);
+  --nc-deck-notch-ink: #ffe4e6;
+}
+
+.nc-identity-deck[data-tone='idle'] {
+  --nc-deck-accent: #1c1728;
+  --nc-deck-rim: rgba(243, 238, 252, 0.12);
+  --nc-deck-notch-ink: #b8aed0;
+}
+
+/* Top-right status notch pill flush with the outer frame */
+.nc-identity-deck__notch {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 4;
+  width: var(--nc-deck-notch-w);
+  height: var(--nc-deck-notch-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 14px;
+  border-bottom-left-radius: 16px;
+  background-color: var(--nc-deck-accent);
+  color: var(--nc-deck-notch-ink);
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  user-select: none;
+  transition:
+    background-color 220ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.nc-identity-deck__notch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background-color: #9be6b0;
+  box-shadow: 0 0 8px rgba(155, 230, 176, 0.72);
+  flex-shrink: 0;
+}
+
+.nc-identity-deck[data-tone='magma'] .nc-identity-deck__notch-dot {
+  background-color: #ffb875;
+  box-shadow: 0 0 8px rgba(255, 184, 117, 0.72);
+}
+
+.nc-identity-deck[data-tone='danger'] .nc-identity-deck__notch-dot {
+  background-color: #ff8f92;
+  box-shadow: 0 0 8px rgba(255, 143, 146, 0.72);
+}
+
+.nc-identity-deck[data-tone='idle'] .nc-identity-deck__notch-dot {
+  background-color: #8d83a6;
+  box-shadow: none;
+}
+
+/* Inverted concave corner fillets flowing cleanly out of the notch without mask ring artifacts */
+.nc-identity-deck__corner {
+  position: absolute;
+  z-index: 3;
+  width: 16px;
+  height: 16px;
+  background: radial-gradient(
+    circle at 0 100%,
+    transparent 15.4px,
+    var(--nc-deck-accent) 16px
+  );
+  pointer-events: none;
+}
+
+.nc-identity-deck__corner--c1 {
+  top: 0;
+  right: var(--nc-deck-notch-w);
+}
+
+.nc-identity-deck__corner--c2 {
+  top: var(--nc-deck-notch-h);
+  right: 0;
+}
+
+/* Top clickable bar (accordion header row) */
+.nc-identity-deck__main {
+  position: relative;
+  z-index: 1;
+  padding: 12px 20px 18px;
+}
+
+.nc-identity-deck__header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 28px;
+  padding-right: calc(var(--nc-deck-notch-w) + 12px);
+}
+
+.nc-identity-deck__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px 4px 4px;
+  margin-left: -4px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #f3eefc;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nc-identity-deck__toggle:hover {
+    background-color: rgba(167, 139, 250, 0.12);
+  }
+}
+
+.nc-identity-deck__chevron {
+  color: #a78bfa;
+  transition: transform 280ms cubic-bezier(0.23, 1, 0.32, 1);
+  transform: rotate(-90deg);
+  flex-shrink: 0;
+}
+
+.nc-identity-deck[data-expanded='true'] .nc-identity-deck__chevron {
+  transform: rotate(0deg);
+}
+
+/* Smooth grid row expand/collapse */
+.nc-identity-deck__collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 380ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 220ms ease;
+}
+
+.nc-identity-deck[data-expanded='true'] .nc-identity-deck__collapse {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.nc-identity-deck__collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nc-identity-deck__divider {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(243, 238, 252, 0.08);
+}
+
+.nc-identity-deck__actions .nether-btn--quiet svg {
+  color: #a78bfa;
+}
+
+.nc-identity-deck__actions .nether-btn--danger svg {
+  color: #ff8f92;
+}
+
+/* Joined footer strip */
+.nc-identity-deck__footer {
+  position: relative;
+  z-index: 1;
+  border-top: 1px solid rgba(167, 139, 250, 0.12);
+  background: var(--nc-deck-footer);
+  padding: 11px 20px;
+  font-size: 12px;
+  color: #b8aed0;
+}
+
+@media (max-width: 639px) {
+  .nc-identity-deck {
+    --nc-deck-notch-w: 106px;
+    --nc-deck-notch-h: 30px;
+    --nc-deck-radius: 18px;
+  }
+
+  .nc-identity-deck__main {
+    padding: 10px 15px 15px;
+  }
+
+  .nc-identity-deck__footer {
+    padding: 10px 15px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nc-identity-deck,
+  .nc-identity-deck__notch,
+  .nc-identity-deck__chevron,
+  .nc-identity-deck__collapse {
+    transition-duration: 0.01ms !important;
+  }
+}

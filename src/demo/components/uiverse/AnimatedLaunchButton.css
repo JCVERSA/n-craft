@@ -1,0 +1,230 @@
+/*
+ * From Uiverse.io by JoplayXYZ
+ * https://uiverse.io/JoplayXYZ/calm-robin-10
+ * MIT License — Copyright (c) mahiatlinux (Maheswar Kumar), JoplayXYZ (JoplayXYZ)
+ * Adapted for Nebula Craft Midnight Purple design system
+ */
+
+.uiv-launch-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(167, 139, 250, 0.2);
+  box-shadow:
+    0 0 0 1px rgba(167, 139, 250, 0.18),
+    0 8px 20px rgba(139, 92, 246, 0.18);
+  transition: box-shadow 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.uiv-launch-wrap::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 160%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%) rotate(0deg);
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    #8b5cf6 55deg,
+    #69e5ea 130deg,
+    #ffb875 210deg,
+    #a78bfa 285deg,
+    transparent 340deg
+  );
+  opacity: 0.9;
+  animation: uiv-launch-conic 3.6s linear infinite;
+  pointer-events: none;
+}
+
+.uiv-launch-wrap[data-disabled='true']::before {
+  animation: none;
+  opacity: 0.22;
+}
+
+.uiv-launch-wrap[data-state='launched'] {
+  box-shadow:
+    0 0 0 1px rgba(155, 230, 176, 0.24),
+    0 8px 20px rgba(155, 230, 176, 0.14);
+}
+
+.uiv-launch-wrap[data-state='launched']::before {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    #9be6b0 85deg,
+    #69e5ea 185deg,
+    #a78bfa 270deg,
+    transparent 340deg
+  );
+  opacity: 0.85;
+}
+
+.uiv-launch-wrap[data-state='error']::before {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    #ff8f92 110deg,
+    #ffb875 230deg,
+    transparent 335deg
+  );
+}
+
+@keyframes uiv-launch-conic {
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.uiv-launch-btn {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border: 1px solid rgba(243, 238, 252, 0.12);
+  border-radius: 10px;
+  background: linear-gradient(135deg, #2b1f44 0%, #161024 100%);
+  color: #f3eefc;
+  font-family: var(--font-sans, 'Space Grotesk', sans-serif);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  overflow: hidden;
+  touch-action: manipulation;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -2px 8px rgba(11, 9, 18, 0.5);
+  transition:
+    background 180ms cubic-bezier(0.2, 0, 0, 1),
+    transform 120ms cubic-bezier(0.2, 0, 0, 1),
+    color 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.uiv-launch-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.uiv-launch-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.uiv-launch-btn[data-state='launched'] {
+  background: linear-gradient(135deg, #173327 0%, #10211a 100%);
+  color: #9be6b0;
+  border-color: rgba(155, 230, 176, 0.32);
+}
+
+.uiv-launch-btn[data-state='error'] {
+  background: linear-gradient(135deg, #38171e 0%, #221016 100%);
+  color: #ff8f92;
+  border-color: rgba(255, 143, 146, 0.35);
+}
+
+.uiv-launch-btn__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  background: rgba(167, 139, 250, 0.14);
+  color: #c4b5fd;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease;
+}
+
+.uiv-launch-btn[data-state='launched'] .uiv-launch-btn__icon {
+  background: rgba(155, 230, 176, 0.16);
+  color: #9be6b0;
+}
+
+.uiv-launch-btn[data-state='launching'] .uiv-launch-btn__icon {
+  background: rgba(105, 229, 234, 0.18);
+  color: #69e5ea;
+  animation: uiv-launch-takeoff 750ms ease-in-out infinite alternate;
+}
+
+@keyframes uiv-launch-takeoff {
+  from {
+    transform: translate3d(-1px, 2px, 0);
+  }
+  to {
+    transform: translate3d(3px, -4px, 0) scale(1.1);
+  }
+}
+
+.uiv-launch-btn__letters {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.uiv-launch-btn__letter {
+  display: inline-block;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition-delay: calc(var(--char-idx, 0) * 16ms);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .uiv-launch-wrap:hover:not([data-disabled='true']) {
+    box-shadow:
+      0 0 0 1px rgba(105, 229, 234, 0.32),
+      0 12px 28px rgba(139, 92, 246, 0.3);
+  }
+
+  .uiv-launch-btn:hover:not(:disabled) {
+    background: linear-gradient(135deg, #352754 0%, #1d1630 100%);
+  }
+
+  .uiv-launch-btn[data-state='launched']:hover:not(:disabled) {
+    background: linear-gradient(135deg, #1d4232 0%, #132c22 100%);
+  }
+
+  .uiv-launch-btn:hover:not(:disabled) .uiv-launch-btn__icon {
+    transform: translate3d(2px, -3px, 0) rotate(-10deg) scale(1.08);
+    background: rgba(105, 229, 234, 0.2);
+    color: #69e5ea;
+  }
+
+  .uiv-launch-btn:hover:not(:disabled) .uiv-launch-btn__letter {
+    transform: translateY(-2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uiv-launch-wrap::before,
+  .uiv-launch-btn[data-state='launching'] .uiv-launch-btn__icon {
+    animation: none !important;
+  }
+
+  .uiv-launch-btn,
+  .uiv-launch-btn__icon,
+  .uiv-launch-btn__letter {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .uiv-launch-btn:hover:not(:disabled) .uiv-launch-btn__icon,
+  .uiv-launch-btn:hover:not(:disabled) .uiv-launch-btn__letter {
+    transform: none !important;
+  }
+}

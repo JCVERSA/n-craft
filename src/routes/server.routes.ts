@@ -33,6 +33,8 @@ import type { PlayerRoster } from '../bedrock/playerRoster.ts';
 import type { BedrockNetworkMonitor } from '../networkProbe.ts';
 import type { MonitoringService } from '../monitoring.ts';
 import type { AuditLog } from '../audit.ts';
+import { RuntimeSettingsCommittedError, RuntimeSettingsError, type RuntimeSettingsManager } from '../runtimeSettings.ts';
+import { AdvancedBedrockSettingsError, readAdvancedBedrockSettings } from '../bedrock/advancedSettings.ts';
 import { redactDiagnosticText, sanitizedAlerts, sanitizedLogLines, sanitizedSamples, sanitizedSystemReport } from '../diagnostics.ts';
 import type { TunnelProvider, WorldSelection } from '../types/backend.ts';
 
@@ -72,6 +74,8 @@ export interface ServerRouteDependencies {
   monitoring: MonitoringService;
   audit: AuditLog;
   tunnelProvider: TunnelProvider;
+  /** Optional for isolated route fixtures; production always supplies it. */
+  runtimeSettings?: RuntimeSettingsManager;
 }
 
 export function createServerRouter(dependencies: ServerRouteDependencies): Router {
@@ -88,6 +92,10 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
 
   const audit = async (request: import('express').Request, action: string, detail = '') => {
     await dependencies.audit.record(dependencies.auth.getPrincipal(request), action, detail).catch(() => undefined);
+  };
+  const tryAudit = async (request: import('express').Request, action: string, detail: string): Promise<boolean> => {
+    try { await dependencies.audit.record(dependencies.auth.getPrincipal(request), action, detail); return true; }
+    catch { return false; }
   };
 
   router.get('/status', async (request, response, next) => {
@@ -121,6 +129,70 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     } catch (error) {
       next(error);
     }
+  });
+
+  router.get('/settings/bedrock-advanced', async (_request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.json(await readAdvancedBedrockSettings(dependencies.pipeline.serverDirectoryPath, dependencies.state.getSnapshot().activeConfig?.version ?? null));
+  });
+
+  router.put('/settings/bedrock-advanced', requireSameOrigin, async (request, response) => {
+    let result: { changed: boolean; backupName: string | null };
+    try {
+      result = await dependencies.pipeline.saveAdvancedSettings(request.body);
+    } catch (error) {
+      if (error instanceof AdvancedBedrockSettingsError) { response.status(error.statusCode).json({ error: error.message }); return; }
+      if (error instanceof DeployInProgressError || error instanceof ServerNotInstalledError || error instanceof ServerRunningError) {
+        response.status(409).json({ error: error.message }); return;
+      }
+      response.status(409).json({ error: 'Fichier Bedrock absent, modifié ou non sûr ; vérifie le fichier et ses sauvegardes avant de réessayer.' });
+      return;
+    }
+    // A later audit/readback failure must not be reported as a failed write.
+    const auditRecorded = result.changed
+      ? await tryAudit(request, 'bedrock-advanced-settings-updated', 'Réglages avancés Bedrock enregistrés pendant l’arrêt.')
+      : null;
+    let settings: Awaited<ReturnType<typeof readAdvancedBedrockSettings>> | null = null;
+    let readbackWarning: string | null = null;
+    try {
+      settings = await readAdvancedBedrockSettings(dependencies.pipeline.serverDirectoryPath, dependencies.state.getSnapshot().activeConfig?.version ?? null);
+      if (!settings.available) readbackWarning = 'La relecture est indisponible ; vérifie server.properties avant de réessayer.';
+    } catch { readbackWarning = 'La relecture est indisponible ; vérifie server.properties avant de réessayer.'; }
+    response.json({ saved: true, changed: result.changed, backupName: result.backupName, restartRequired: result.changed, auditRecorded, settings, readbackWarning });
+  });
+
+  router.get('/settings/runtime', requireAdmin, async (_request, response) => {
+    if (!dependencies.runtimeSettings) { response.status(503).json({ error: 'Gestion des réglages indisponible.' }); return; }
+    response.setHeader('Cache-Control', 'no-store');
+    response.json(await dependencies.runtimeSettings.getSnapshot(dependencies.tunnelProvider, dependencies.scheduler.getSnapshot()));
+  });
+
+  router.put('/settings/runtime', requireAdmin, requireSameOrigin, async (request, response) => {
+    if (!dependencies.runtimeSettings) { response.status(503).json({ error: 'Gestion des réglages indisponible.' }); return; }
+    let changed: boolean;
+    let persistenceWarning: string | null = null;
+    try {
+      changed = await dependencies.runtimeSettings.update(request.body);
+    } catch (error) {
+      if (error instanceof RuntimeSettingsCommittedError) {
+        changed = true;
+        persistenceWarning = error.message;
+      } else {
+        if (error instanceof RuntimeSettingsError) { response.status(error.statusCode).json({ error: error.message }); return; }
+        response.status(500).json({ error: 'Impossible de modifier les réglages en sécurité ; vérifie leur état avant de réessayer.' });
+        return;
+      }
+    }
+    const auditRecorded = changed
+      ? await tryAudit(request, 'runtime-settings-updated', 'Fournisseur et/ou planification enregistrés ; redémarrage du panneau requis.')
+      : null;
+    let settings: Awaited<ReturnType<RuntimeSettingsManager['getSnapshot']>> | null = null;
+    let readbackWarning: string | null = null;
+    try {
+      settings = await dependencies.runtimeSettings.getSnapshot(dependencies.tunnelProvider, dependencies.scheduler.getSnapshot());
+      if (!settings.editable) readbackWarning = 'La relecture est indisponible ; vérifie les réglages avant de réessayer.';
+    } catch { readbackWarning = 'La relecture est indisponible ; vérifie les réglages avant de réessayer.'; }
+    response.json({ changed, restartRequired: changed, auditRecorded, settings, readbackWarning, persistenceWarning });
   });
 
   router.get('/versions', (_request, response) => {

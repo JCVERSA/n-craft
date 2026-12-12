@@ -212,6 +212,7 @@ export function formatScheduledTime(value: string | null, timeZone: string): str
 
 export function statusLabel(status: string): string {
   const labels: Record<string, string> = {
+    unknown: 'INDISPONIBLE',
     stopped: 'ARRÊTÉ',
     stopping: 'ARRÊT EN COURS',
     starting: 'DÉMARRAGE',

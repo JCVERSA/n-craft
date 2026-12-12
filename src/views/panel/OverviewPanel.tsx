@@ -57,6 +57,7 @@ export interface OverviewPanelProps {
   playitSetup: PlayitSetupSnapshot | undefined;
   canOperate: boolean;
   metricHistory: BedrockMetricSample[];
+  showMetricSeconds: boolean;
   versionEntry: PublicVersion | undefined;
   onStart: () => void;
   onStop: () => void;
@@ -89,6 +90,7 @@ export function OverviewPanel({
   playitSetup,
   canOperate,
   metricHistory,
+  showMetricSeconds,
   versionEntry,
   onStart,
   onStop,
@@ -144,16 +146,16 @@ export function OverviewPanel({
             </span>
             <span className="world-capsule__copy">
               <small>MONDE ACTIF</small>
-              <strong title={activeWorld?.name ?? activeConfig?.levelName ?? 'Aucun monde déployé'}>{activeWorld?.name ?? activeConfig?.levelName ?? 'Aucun monde déployé'}</strong>
+              <strong title={activeWorld?.name ?? activeConfig?.levelName ?? (server ? 'Aucun monde déployé' : 'État indisponible')}>{activeWorld?.name ?? activeConfig?.levelName ?? (server ? 'Aucun monde déployé' : 'État indisponible')}</strong>
             </span>
             <span className="world-capsule__version">
-              {activeConfig?.version ? `BDS ${activeConfig.version}` : 'À configurer'}
+              {activeConfig?.version ? `BDS ${activeConfig.version}` : server ? 'À configurer' : 'Indisponible'}
             </span>
           </div>
 
           <div className="hero-metrics-grid">
             <MetricTile icon={Users} label="Joueurs" value={`${server?.playersOnline ?? '—'} / ${activeConfig?.maxPlayers ?? '—'}`} detail="connectés / maximum" accent="portal" />
-            <MetricTile icon={Clock3} label="Disponibilité" value={<LiveUptime startedAt={server?.status === 'running' ? server.startedAt : null} />} detail={server?.status === 'running' && server.startedAt ? 'depuis le démarrage' : 'serveur hors ligne'} accent="soul" />
+            <MetricTile icon={Clock3} label="Disponibilité" value={<LiveUptime startedAt={server?.status === 'running' ? server.startedAt : null} />} detail={!server ? 'statut indisponible' : server.status === 'running' && server.startedAt ? 'depuis le démarrage' : 'serveur hors ligne'} accent="soul" />
           </div>
 
           <div className="nether-hero__actions">
@@ -185,7 +187,7 @@ export function OverviewPanel({
           <div className="restart-strip">
             <span className="restart-strip__icon"><Clock3 size={15} /></span>
             <span className="restart-strip__label">Redémarrage quotidien</span>
-            <strong>{scheduler?.enabled ? `${scheduler.time} · ${scheduler.timeZone}` : 'Désactivé'}</strong>
+            <strong>{!scheduler ? 'Indisponible' : scheduler.enabled ? `${scheduler.time} · ${scheduler.timeZone}` : 'Désactivé'}</strong>
             {scheduler?.enabled && <span className="restart-strip__next">Prochain : {formatScheduledTime(scheduler.nextRestartAt, scheduler.timeZone)}</span>}
             {scheduler?.phase === 'countdown' && <span className="restart-strip__notice">Annonce · {formatDuration(scheduler.countdownSeconds)}</span>}
             {scheduler?.phase === 'restarting' && <span className="restart-strip__notice">Redémarrage en cours…</span>}
@@ -302,7 +304,7 @@ export function OverviewPanel({
             </motion.button>
           )}
 
-          {tunnelProvider === 'portwarp' && (
+          {tunnelProvider === 'portwarp' && portwarp && (
             <motion.button
               type="button"
               onClick={onPortwarpRetry}
@@ -319,7 +321,7 @@ export function OverviewPanel({
       </section>
 
       <section className="ncraft-telemetry-grid" aria-label="Mesures et configuration Bedrock">
-        <BedrockMetricsChart samples={metricHistory} serverStatus={server?.status} />
+        <BedrockMetricsChart samples={metricHistory} serverStatus={server?.status} showSeconds={showMetricSeconds} />
         <NetherCard title="Fiche du monde" eyebrow="CONFIGURATION ACTIVE" icon={Database} accent="moss">
           {activeConfig ? (
             <dl className="world-details-list">
@@ -330,6 +332,8 @@ export function OverviewPanel({
               <WorldDetail label="Joueurs maximum" value={String(activeConfig.maxPlayers)} />
               <WorldDetail label="Distance de vue" value={`${activeConfig.viewDistance} chunks`} />
             </dl>
+          ) : !server ? (
+            <div className="empty-state"><Package size={24} /><strong>Configuration indisponible</strong><span>Impossible de lire l’état actuel du serveur.</span></div>
           ) : (
             <div className="empty-state">
               <Package size={24} />

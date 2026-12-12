@@ -71,6 +71,14 @@ ncraft doctor
 ncraft logs
 ```
 
+## Dashboard and isolated demo
+
+The authenticated dashboard uses the actual session and role, server status, settings, console, worlds, diagnostics, operations, and Pixel Studio. If status cannot be read, it is shown as unavailable rather than replaced with sample values. The search and display preferences are browser-local. The existing backend does not collect network throughput or per-player ping, so the real dashboard does not fabricate them; its RakNet probe remains a real endpoint reachability test.
+
+**Démo isolée** opens `/demo.html`, a separately built, client-only preview of the supplied interface. Its role switcher, players, throughput/ping, faults, disk changes, chatbot approvals and other prototype actions are simulated. It begins with a simulated login screen and keeps a warning visible. The demo makes no live API/WebSocket calls; its content security policy also blocks connections and form submissions. It still loads local static assets from the same origin, and user-clicked external links can navigate elsewhere. It is not a separate security boundary against malicious scripts, and opening it does not log out a real panel session.
+
+The demo was derived from [JCVERSA/ncrafto](https://github.com/JCVERSA/ncrafto) at commit `43ab94e7663f4047a2493779cb128c0f86a205c9`; the live shell adapts its visual direction around the existing backend. The reference had no repository-level license file at that commit. Check redistribution rights before distributing it; component notices and [asset credits](ASSET-CREDITS.md) remain applicable.
+
 ## Installation and Runtime Requirements
 
 ### Existing-container installer
@@ -280,8 +288,18 @@ Shared player conversation memory contains only the 10 most recent exchanges tha
 - If preflight, download, extraction, or dependency verification fails before shutdown, an already-running server keeps running and a stopped server stays stopped. Worlds and packs are not deleted. Copy failures are reported so the operator can retry Deploy.
 - **Start** launches the installed binary without deleting or rewriting the world. **Stop** requests a graceful server shutdown. These actions do not start, stop, or delete Portwarp, Localtonet, or Playit tunnels.
 - The dashboard reports player counts from Bedrock join/leave events, uptime since the last server start, and CPU/RAM for the Bedrock child process inside the container. CPU/RAM readings do not include the panel or host.
-- By default, Bedrock announces a countdown from **03:55 to 04:00** and gracefully restarts every day at **04:00 Africa/Douala**. It announces once per minute and restarts even if players are connected. Configure time, timezone, warning duration, and enablement with `BDS_RESTART_TIME`, `BDS_RESTART_TIMEZONE`, `BDS_RESTART_WARNING_MINUTES`, and `BDS_RESTART_ENABLED` in `.env`, then restart the panel. After a container stop/restart, Bedrock itself remains stopped until Start; the schedule only restarts an instance that is already running.
+- By default, Bedrock announces a countdown from **03:55 to 04:00** and gracefully restarts every day at **04:00 Africa/Douala**. It announces once per minute and restarts even if players are connected. An admin/owner can stage time, timezone, warning duration, and enablement in **Operations**, or configure `BDS_RESTART_TIME`, `BDS_RESTART_TIMEZONE`, `BDS_RESTART_WARNING_MINUTES`, and `BDS_RESTART_ENABLED` in `.env`; restart the panel to apply. After a container stop/restart, Bedrock itself remains stopped until Start; the schedule only restarts an instance that is already running.
 - Nebula Craft keeps `server-port=19132`, `server-portv6=19133`, `online-mode=false`, and `allow-list=false` under panel control. Saving settings changes only requested keys and preserves unknown properties, unmanaged permissions, and world data.
+
+### Advanced Bedrock properties
+
+Under **Deployment → Options Bedrock avancées**, operators and above can change `tick-distance` (4–12), `player-idle-timeout` (nonnegative minutes), `compression-threshold` (0–65535), and `texturepack-required` (boolean), when the property is safe to edit. Values and ranges follow the [Microsoft Bedrock reference](https://learn.microsoft.com/en-us/minecraft/creator/documents/bedrockserver/server-properties?view=minecraft-bedrock-stable); verify compatibility with your exact BDS build. Duplicate, malformed, unsafe or ambiguous files are refused. An existing key can be edited, but its presence alone does not certify version support. An absent key can be added only for specifically evidenced examples: all four for [`1.20.0.20`](https://pt.minecraft.wiki/w/Server.properties) and tick distance, idle timeout, and texture-pack requirement for [`1.21.130.4`](https://qiita.com/sumiso_c0db8c/items/4bed78c63f022ed32cef); other absent keys require manual verification/configuration. These third-party examples are not a compatibility certification, and support is not extrapolated to every catalog version. Separate `simulation-distance` and `level-type` controls are not offered because their Bedrock support is ambiguous; existing lines are left untouched.
+
+These properties apply to the **entire instance**, not just one world. Stop Bedrock first; saving does not start it, change worlds, or alter per-world pack files. On each actual change the previous `server.properties` inode is retained as `server.properties.ncraft-backup-<unique-id>` in the same server directory, with its existing ownership, permissions, ACLs and extended attributes; the new file is staged with preserved metadata. Backups are not automatically deleted: manage disk space and keep independent backups. A no-op creates none. If hard links, directory syncing, or GNU `cp` metadata preservation are unavailable, the write is refused. Do not edit the file concurrently: checks detect many changes, but cannot prevent a non-cooperating writer racing the final rename, and a process holding the old inode open could also change its hard-link backup. After a failure or interrupted write, inspect the file and backups before retrying; restore manually only while Bedrock and other writers are stopped. The backups are not a substitute for world snapshots.
+
+### Dashboard tunnel and restart settings
+
+**Operations → Tunnel et redémarrage quotidien** is restricted to admin/owner. It stages the tunnel provider and daily restart settings in `DATA_DIR/.ncraft-runtime-settings.json`, not in `.env`; it never stores credentials or changes `PORT`/`NCRAFT_PORT`. Restart the panel for changes to take effect. Selecting a provider does not install its client, create a tunnel, or authenticate it; follow the appropriate manual setup below. Existing host environment variables take priority over dashboard values. Each stored override is tied to a fingerprint of the corresponding `.env` value: if that value changes later, the override is suspended until revalidated or reset in the dashboard. **Utiliser .env / défaut** removes that override; existing startup migration behavior still applies to legacy Localtonet defaults. An ambiguous `.env`, vault, unsafe sidecar, or active manager/uninstall lock disables automatic edits and requires manual inspection. The dashboard never exposes secret values, and reports audit, cleanup, and readback failures separately from a completed write.
 
 ### Bedrock world packs
 
@@ -289,7 +307,7 @@ The **Packs** panel imports a single Bedrock resource or behavior pack and lets 
 
 Imported files go into the server-wide `resource_packs/ncraft-<uuid>` or `behavior_packs/ncraft-<uuid>` directory. Activation updates only that world's `world_resource_packs.json` or `world_behavior_packs.json`; disabling a pack leaves its installed files intact. UUID-based pack dependencies must be installed at the requested version and active first, and a pack used by another active pack cannot be disabled. Script API `module_name` requirements are retained in the manifest but are not checked against the BDS runtime. Viewer accounts can inspect packs; import and activation require an admin/owner session and same-origin requests.
 
-Nebula Craft does **not** change `texturepack-required`, permissions, or other server settings. Check each pack's compatibility with the selected BDS build yourself before activating it; the panel validates the Bedrock manifest and dependencies but does not certify pack/runtime compatibility. Packs are global to the server installation while activation is per world.
+Pack activation itself does **not** change `texturepack-required`, permissions, or other server settings; the separately confirmed advanced-properties control can change `texturepack-required` instance-wide. Check each pack's compatibility with the selected BDS build yourself before activating it; the panel validates the Bedrock manifest and dependencies but does not certify pack/runtime compatibility. Packs are global to the server installation while activation is per world.
 
 ## Access Control, Snapshots, and Operations
 
@@ -304,7 +322,7 @@ Sign in with an empty username and `PANEL_TOKEN` for the `owner` session, or cre
 | Export `.mcworld` worlds, create & download snapshots, use Pixel Studio AI, link tunnels/chatbot | No | Yes | Yes | Yes |
 | Send standard Bedrock console commands over `/api/server/console` | No | Yes | Yes | Yes |
 | Modify `adminXuids`, send `op` / `deop` / `allowlist` / `permission` / `reload` console commands | No | No | Yes | Yes |
-| Delete worlds, restore/delete/schedule snapshots, import/toggle packs, edit recovery & monitoring, view audit log | No | No | Yes | Yes |
+| Delete worlds, restore/delete/schedule snapshots, import/toggle packs, edit recovery & monitoring, stage tunnel/restart settings, view audit log | No | No | Yes | Yes |
 | Create, re-role, or revoke panel user accounts | No | No | No | Yes |
 
 ### World snapshots, crash recovery, and audit log
@@ -326,6 +344,8 @@ Mount `DATA_DIR` and, if needed, `BEDROCK_SERVER_DIR` as persistent volumes for 
 | --- | --- |
 | `.env` | Secrets and configuration, including server-side Gemini/NIM keys. Kept by the installer; regular files use mode `0600`. |
 | `data/state.json` | Panel, pipeline, server lifecycle, and selected-tunnel state (address/status only). Volatile 5-second CPU/RAM metrics remain in memory. No Portwarp code, tunnel secret, AI key, Bedrock profile, or chat history. |
+| `DATA_DIR/.ncraft-runtime-settings.json` | Non-secret staged provider/restart overrides and fingerprints of their corresponding `.env` values. Preserve this sidecar with other persistent state. |
+| `BEDROCK_SERVER_DIR/server.properties.ncraft-backup-*` | Previous instance property files retained by the advanced-settings editor; keep or remove manually after inspection. |
 | `data/panel-users.json` | Named panel accounts (`admin`, `operator`, `viewer`) with `scrypt` password hashes (`0600` atomic writes). |
 | `data/audit.json` | Bounded 1,000-entry local audit trail (`0600` atomic writes); never logs passwords, tokens, or secrets. |
 | `data/worlds.json` | Managed Bedrock world registry mapping friendly world names and BDS versions to isolated `worlds/` folders. |

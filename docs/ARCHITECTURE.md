@@ -40,7 +40,9 @@ Missing builds/dependencies/tokens, unrelated invalid configuration, or applicat
 ## 2. Frontend Module Structure
 
 - `src/App.tsx` — Mounts `DialogProvider` (`NebulaModal`) and `LivePanelView`.
-- `src/views/LivePanelView.tsx` — Session lifecycle, status/world polling, `/api/server/console` WebSocket client (including immediate logout on close code `4401`), hash-synced navigation, and lazy tab orchestration.
+- `src/views/LivePanelView.tsx` — Session lifecycle, status/world polling, `/api/server/console` WebSocket client (including immediate logout on close code `4401`), hash-synced navigation, and lazy tab orchestration. Failed status reads clear live state instead of showing invented values.
+- `src/components/LiveDashboardShell.tsx` — Responsive authenticated navigation, real role/account, real alerts, search, and local display preferences; no prototype role switching.
+- `demo.html` / `src/demo/` — Separate, initially locked prototype copied from `JCVERSA/ncrafto` commit `43ab94e7663f4047a2493779cb128c0f86a205c9`. Its data/actions stay simulated, the banner persists, storage keys are separated, and a `connect-src 'none'; form-action 'none'` CSP blocks requests/submissions. It is same-origin, not a sandbox against malicious scripts; static assets and user-clicked external links still use normal browser navigation. The source repository exposed no root license file at that commit; review redistribution rights and preserved component/asset notices.
 - `src/views/panel/`
   - `panelHelpers.ts` — Shared types, tab metadata, API client (`apiRequest`), byte/duration formatters, and configuration validators.
   - `PanelPrimitives.tsx` — `PanelHeading`, `StatusPill`, `LiveUptime`, `MetricTile`, `WorldDetail`, `CheckRow`, and `PanelLoadingFallback`.
@@ -49,6 +51,7 @@ Missing builds/dependencies/tokens, unrelated invalid configuration, or applicat
   - `DeployPanel.tsx` *(lazy)* — BDS version cartridge picker, world radio selector, gameplay properties, and `admin`+-gated `adminXuids` editor.
   - `WorldsPanel.tsx` *(lazy)* — Isolated per-version world manager (recursive `sizeBytes` display, import/export/rename/delete) and per-world Bedrock pack manager.
   - `DiagnosticsPanel.tsx` *(lazy)* — In-game chatbot status/device-flow controls, real-time deploy pipeline stepper, and container preflight checks.
+  - `ServerSettingsControls.tsx` — API-backed instance-wide advanced properties and admin-only staged tunnel/restart settings; no fake values.
   - `ConsolePanel.tsx` *(lazy)* — Live Bedrock `stdin`/`stdout` console over WebSocket.
 - `src/views/OperationsView.tsx` *(lazy)* — Online/offline snapshots, RakNet UDP ping probes, crash recovery, resource alerts, player/XUID roster, `owner` account management, redacted diagnostics export, and audit log.
 - `src/views/PixelStudioView.tsx` *(lazy)* — Browser-local sprite & animation editor with optional `operator`+ AI generation.
@@ -56,6 +59,13 @@ Missing builds/dependencies/tokens, unrelated invalid configuration, or applicat
 ---
 
 ## 3. Security & RBAC Model
+
+### Settings persistence and safety
+
+- `src/runtimeSettings.ts` keeps only the five non-secret provider/restart overrides and per-key `.env` fingerprints in a mode-0600 `DATA_DIR/.ncraft-runtime-settings.json` sidecar. Host-supplied variables win; changed `.env` keys suspend only their corresponding overrides. Null resets the override. Ambiguous dotenv syntax, vaults, shared/symlinked files, and manager/uninstall lock conflicts fail closed. Settings are staged until startup; provider selection does not install or authenticate a tunnel. Managed Localtonet migration provenance is passed over an inherited FIFO, not trusted from an environment marker alone; on unavailable `/proc` it fails closed as an external override. Existing direct-start legacy migration still applies when no dashboard override is active.
+- `src/bedrock/advancedSettings.ts` validates explicitly submitted properties, refuses duplicates/ambiguous syntax and does not invent absent properties outside a small per-version evidence list. `DeployPipeline.saveAdvancedSettings` serializes the write with other in-process operations and requires Bedrock stopped. Settings are instance-wide, not per-world. The editor does not touch world data or unsubmitted keys.
+- `src/safeTextFile.ts` stages a replacement, uses GNU `cp` to retain metadata/ACLs/xattrs, checks identities/content, hard-links the original to a unique same-directory backup, syncs that directory entry, then renames the staged file. Failures before rename preserve the original; backups are retained and no-op writes create none. An external writer can still race the final check/rename or modify an open original inode after it becomes the backup; stop independent writers and maintain separate backups. The runtime sidecar uses a unique temporary file plus exclusive link for first creation and guarded replacement thereafter. A failure to remove the temporary link after publication is reported as a completed write requiring inspection, not as an unsaved change.
+- Both settings routes require a session, role authorization, and same-origin mutations. Audit and readback failures are reported separately from a completed change; no-op writes do not claim an audit event. These checks are not cross-process mandatory file locks against arbitrary external editors.
 
 ### Authentication & Transport
 - **Owner credential**: `PANEL_TOKEN` in `.env` (`0600`), verified with constant-time comparison and rejected if left at the example placeholder.

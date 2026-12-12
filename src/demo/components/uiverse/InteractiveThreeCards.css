@@ -1,0 +1,92 @@
+/*
+ * From Uiverse.io by kamehame-ha (kameHame HA)
+ * https://uiverse.io/kamehame-ha/chilly-snake-91
+ * MIT License — Copyright (c) 2024 kameHame HA (kamehame-ha)
+ * Adapted for Nebula Craft Midnight Purple Overview indicators
+ */
+
+.uiv-cards {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (min-width: 768px) {
+  .uiv-cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.uiv-cards__card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 118px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(243, 238, 252, 0.08);
+  background-color: #15111f;
+  color: #f3eefc;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 8px 20px rgba(7, 5, 13, 0.35);
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 200ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 200ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.uiv-cards__card--portal {
+  background: linear-gradient(155deg, rgba(139, 92, 246, 0.28) 0%, #171225 78%);
+  border-color: rgba(167, 139, 250, 0.32);
+}
+
+.uiv-cards__card--moss {
+  background: linear-gradient(155deg, rgba(155, 230, 176, 0.22) 0%, #131c1a 78%);
+  border-color: rgba(155, 230, 176, 0.28);
+}
+
+.uiv-cards__card--soul {
+  background: linear-gradient(155deg, rgba(105, 229, 234, 0.22) 0%, #121824 78%);
+  border-color: rgba(105, 229, 234, 0.28);
+}
+
+.uiv-cards__card:active {
+  transform: scale(0.98);
+}
+
+/* Signature chilly-snake-91 focused-card scale + sibling blur/shrink on hover-capable desktop */
+@media (hover: hover) and (pointer: fine) {
+  .uiv-cards__card:hover,
+  .uiv-cards__card:focus-visible {
+    transform: scale(1.06);
+    box-shadow: 0 18px 36px rgba(7, 5, 13, 0.6);
+    border-color: rgba(167, 139, 250, 0.52);
+    z-index: 2;
+  }
+
+  .uiv-cards:hover .uiv-cards__card:not(:hover) {
+    filter: blur(4px);
+    transform: scale(0.93);
+    opacity: 0.62;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uiv-cards__card {
+    transition-duration: 0.01ms !important;
+  }
+
+  .uiv-cards__card:hover,
+  .uiv-cards:hover .uiv-cards__card:not(:hover) {
+    transform: none !important;
+    filter: none !important;
+    opacity: 1 !important;
+  }
+}

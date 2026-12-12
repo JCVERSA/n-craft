@@ -7,6 +7,7 @@ import { BEDROCK_METRICS_WINDOW_MS, type BedrockMetricSample } from '../utils/me
 interface BedrockMetricsChartProps {
   samples: BedrockMetricSample[];
   serverStatus: ServerLifecycle | undefined;
+  showSeconds?: boolean;
 }
 
 const WIDTH = 720;
@@ -58,11 +59,11 @@ function timeLabel(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 }
 
-function sampleTimeLabel(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function sampleTimeLabel(timestamp: number, showSeconds: boolean): string {
+  return new Date(timestamp).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', ...(showSeconds ? { second: '2-digit' as const } : {}) });
 }
 
-export function BedrockMetricsChart({ samples, serverStatus }: BedrockMetricsChartProps) {
+export function BedrockMetricsChart({ samples, serverStatus, showSeconds = true }: BedrockMetricsChartProps) {
   const reduceMotion = useReducedMotion();
   const [now, setNow] = useState(() => Date.now());
 
@@ -242,7 +243,7 @@ export function BedrockMetricsChart({ samples, serverStatus }: BedrockMetricsCha
                 <tbody>
                   {visibleSamples.map((sample) => (
                     <tr key={sample.timestamp}>
-                      <th scope="row"><time dateTime={new Date(sample.timestamp).toISOString()}>{sampleTimeLabel(sample.timestamp)}</time></th>
+                      <th scope="row"><time dateTime={new Date(sample.timestamp).toISOString()}>{sampleTimeLabel(sample.timestamp, showSeconds)}</time></th>
                       <td>{sample.cpuPercent === null ? '—' : `${sample.cpuPercent.toFixed(1)} %`}</td>
                       <td>{formatGigabytes(sample.memoryBytes)}</td>
                     </tr>

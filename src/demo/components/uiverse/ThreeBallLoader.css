@@ -1,0 +1,121 @@
+/*
+ * From Uiverse.io by mobinkakei (Mobeen)
+ * https://uiverse.io/mobinkakei/grumpy-turtle-41
+ * MIT License — Copyright (c) 2024 Mobeen (mobinkakei)
+ * Adapted for Nebula Craft compact Midnight Purple inline loaders
+ */
+
+.uiv-balls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.uiv-balls__stage {
+  position: relative;
+  width: 54px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.uiv-balls__circle {
+  position: absolute;
+  top: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background-color: #a78bfa;
+  transform-origin: 50%;
+  animation: uiv-balls-bounce 0.52s alternate infinite ease;
+}
+
+.uiv-balls__circle:nth-child(1) {
+  left: 3px;
+  background-color: #a78bfa;
+}
+
+.uiv-balls__circle:nth-child(2) {
+  left: 22px;
+  background-color: #69e5ea;
+  animation-delay: 0.16s;
+}
+
+.uiv-balls__circle:nth-child(3) {
+  left: 41px;
+  background-color: #9be6b0;
+  animation-delay: 0.28s;
+}
+
+.uiv-balls__shadow {
+  position: absolute;
+  bottom: 0;
+  width: 9px;
+  height: 3px;
+  border-radius: 50%;
+  background-color: rgba(167, 139, 250, 0.36);
+  transform-origin: 50%;
+  filter: blur(0.6px);
+  animation: uiv-balls-shadow 0.52s alternate infinite ease;
+}
+
+.uiv-balls__shadow:nth-child(4) {
+  left: 3px;
+}
+
+.uiv-balls__shadow:nth-child(5) {
+  left: 22px;
+  animation-delay: 0.16s;
+}
+
+.uiv-balls__shadow:nth-child(6) {
+  left: 41px;
+  animation-delay: 0.28s;
+}
+
+@keyframes uiv-balls-bounce {
+  0% {
+    top: 14px;
+    height: 5px;
+    border-radius: 50% 50% 25% 25%;
+    transform: scaleX(1.4);
+  }
+  40% {
+    height: 9px;
+    border-radius: 50%;
+    transform: scaleX(1);
+  }
+  100% {
+    top: 0;
+  }
+}
+
+@keyframes uiv-balls-shadow {
+  0% {
+    transform: scaleX(1.4);
+    opacity: 0.85;
+  }
+  40% {
+    transform: scaleX(1);
+    opacity: 0.48;
+  }
+  100% {
+    transform: scaleX(0.32);
+    opacity: 0.18;
+  }
+}
+
+.uiv-balls__label {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 11px;
+  color: #69e5ea;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uiv-balls__circle,
+  .uiv-balls__shadow {
+    animation: none !important;
+    top: 7px;
+    transform: none;
+  }
+}

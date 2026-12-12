@@ -18,6 +18,14 @@ export default defineConfig({
       '@': projectDirectory,
     },
   },
+  build: {
+    rollupOptions: {
+      input: {
+        panel: path.join(projectDirectory, 'index.html'),
+        demo: path.join(projectDirectory, 'demo.html'),
+      },
+    },
+  },
   server: {
     host: '0.0.0.0',
     allowedHosts: true,

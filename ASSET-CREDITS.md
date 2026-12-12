@@ -1,5 +1,7 @@
 # UI asset provenance
 
+The isolated demo includes interface source from [JCVERSA/ncrafto](https://github.com/JCVERSA/ncrafto) at `43ab94e7663f4047a2493779cb128c0f86a205c9`. No repository-level license file was present at that pinned revision; verify authorization before redistribution. Third-party component notices (including Uiverse authors and licenses) are retained in the corresponding `src/demo/components/` files.
+
 These assets are bundled locally for the operator dashboard; the app does not fetch them from GitHub at runtime.
 
 - `public/assets/minecraft/grass-block.webp` — copied from [JCVERSA/mcassets](https://github.com/JCVERSA/mcassets/blob/62494e6002730c96c0fddaa9f289455522dbd1ce/1790544355275.webp) (source filename `1790544355275.webp`). Displayed as a small world-card accent.

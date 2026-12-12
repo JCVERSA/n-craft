@@ -1,0 +1,78 @@
+/*
+ * From Uiverse.io by JulanDeAlb
+ * https://uiverse.io/JulanDeAlb/tall-swan-6
+ * MIT License — Copyright (c) JulanDeAlb
+ * Adapted for Nebula Craft Midnight Purple mobile drawer trigger
+ */
+
+.uiv-hamburger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid rgba(243, 238, 252, 0.08);
+  border-radius: 10px;
+  background-color: #15111f;
+  color: #b8aed0;
+  cursor: pointer;
+  flex-shrink: 0;
+  touch-action: manipulation;
+  transition:
+    background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+    color 160ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .uiv-hamburger:hover {
+    background-color: #1c1728;
+    border-color: rgba(167, 139, 250, 0.24);
+    color: #f3eefc;
+  }
+}
+
+.uiv-hamburger:active {
+  transform: scale(0.96);
+}
+
+.uiv-hamburger__svg {
+  height: 22px;
+  width: 22px;
+  transition: transform 480ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.uiv-hamburger[data-open='true'] .uiv-hamburger__svg {
+  transform: rotate(-45deg);
+  color: #f3eefc;
+}
+
+.uiv-hamburger__line {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.6;
+  transition:
+    stroke-dasharray 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    stroke-dashoffset 480ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.uiv-hamburger__line--top-bottom {
+  stroke-dasharray: 12 63;
+}
+
+.uiv-hamburger[data-open='true'] .uiv-hamburger__line--top-bottom {
+  stroke-dasharray: 20 300;
+  stroke-dashoffset: -32.42;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uiv-hamburger,
+  .uiv-hamburger__svg,
+  .uiv-hamburger__line {
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,95 @@
+/*
+ * From Uiverse.io by kennyotsu (kotsu)
+ * https://uiverse.io/kennyotsu/fresh-lizard-20
+ * MIT License — Copyright (c) 2024 kotsu (kennyotsu)
+ * Adapted for Nebula Craft Midnight Purple palette
+ */
+
+.uiv-wordload {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background-color: #120e1b;
+  border: 1px solid rgba(167, 139, 250, 0.16);
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 12px;
+  line-height: 22px;
+  color: #b8aed0;
+}
+
+.uiv-wordload__prefix {
+  color: #8d83a6;
+  white-space: nowrap;
+}
+
+.uiv-wordload__window {
+  position: relative;
+  height: 22px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 18%,
+    #000 82%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 18%,
+    #000 82%,
+    transparent 100%
+  );
+}
+
+.uiv-wordload__track {
+  display: flex;
+  flex-direction: column;
+  animation: uiv-wordload-spin 5s infinite;
+}
+
+.uiv-wordload__word {
+  display: block;
+  height: 22px;
+  line-height: 22px;
+  font-weight: 600;
+  color: #a78bfa;
+  white-space: nowrap;
+}
+
+.uiv-wordload__word--soul {
+  color: #69e5ea;
+}
+
+.uiv-wordload__word--moss {
+  color: #9be6b0;
+}
+
+@keyframes uiv-wordload-spin {
+  0%, 16% {
+    transform: translateY(0);
+  }
+  20%, 36% {
+    transform: translateY(-22px);
+  }
+  40%, 56% {
+    transform: translateY(-44px);
+  }
+  60%, 76% {
+    transform: translateY(-66px);
+  }
+  80%, 100% {
+    transform: translateY(-88px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uiv-wordload__track {
+    animation: none !important;
+    transform: translateY(0) !important;
+  }
+}

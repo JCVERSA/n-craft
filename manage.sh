@@ -472,10 +472,22 @@ start_locked() {
     export NCRAFT_PORT="$PANEL_PORT" NODE_ENV=production
     # Do not let the separate legacy tunnel migration rewrite .env during a
     # managed start; the effective provider is what that migration would choose.
-    if [[ "$DEFERRED_PROVIDER" != '-' ]]; then export TUNNEL_PROVIDER="$DEFERRED_PROVIDER"; fi
+    if [[ "$DEFERRED_PROVIDER" != '-' ]]; then
+      # A private pipe identifies this value as manager-generated. A regular
+      # inherited TUNNEL_PROVIDER (even with an unrelated marker) remains a
+      # host override in the panel. The process still sees the same effective
+      # TUNNEL_PROVIDER as prior managed starts.
+      exec {deferred_fd}< <(printf '%s' "$DEFERRED_PROVIDER") || exit 1
+      deferred_writer=$!
+      wait "$deferred_writer" || exit 1
+      export TUNNEL_PROVIDER="$DEFERRED_PROVIDER" NCRAFT_MANAGED_DEFERRED_FD="$deferred_fd"
+    else
+      unset NCRAFT_MANAGED_DEFERRED_FD
+    fi
     umask 077
     nohup node build/server.js >>"$LOG_FILE" 2>&1 </dev/null {pid_fd}>&- &
     server_pid=$!
+    if [[ "$DEFERRED_PROVIDER" != '-' ]]; then exec {deferred_fd}<&-; fi
     if ! printf '%s\n' "$server_pid" >&"$pid_fd"; then
       if panel_pid_is_running "$server_pid"; then kill -TERM "$server_pid" 2>/dev/null || true; fi
       exit 1

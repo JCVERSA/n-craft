@@ -15,21 +15,17 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
-  ChevronRight,
   Info,
-  Layers,
   Loader2,
-  LogOut,
-  Shield,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { AboutModal } from '../components/AboutModal.tsx';
-import BranchedMenu from '../components/BranchedMenu.jsx';
 import { useDialogs } from '../components/DialogProvider.tsx';
 import type { GlideSelectOption } from '../components/GlideSelect.tsx';
 import { NebulaBrandMark } from '../components/NebulaBrandMark.tsx';
 import { NetherAmbientBackground } from '../components/NetherAmbientBackground.tsx';
+import { LiveDashboardShell, type LivePreferences } from '../components/LiveDashboardShell.tsx';
 import SwipeToast from '../components/SwipeToast.jsx';
 import type {
   AuthStatus,
@@ -50,12 +46,12 @@ import {
 } from '../utils/metricHistory.ts';
 import { OverviewPanel } from './panel/OverviewPanel.tsx';
 import { PanelLoginView } from './panel/PanelLoginView.tsx';
+import { AdvancedBedrockControls, RuntimeSettingsControls } from './panel/ServerSettingsControls.tsx';
 import { PanelLoadingFallback, StatusPill } from './panel/PanelPrimitives.tsx';
 import {
   ApiError,
   apiRequest,
   areJsonValuesEqual,
-  BRANCHED_NAV_ITEMS,
   defaultConfiguration,
   formatBytes,
   getMetricStorage,
@@ -93,15 +89,23 @@ const PANEL_TOAST_LOOKS: Record<PanelToastTone, { background: string; fuse: stri
 export function LivePanelView() {
   const dialogs = useDialogs();
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [preferences, setPreferences] = useState<LivePreferences>(() => {
+    const defaults = { autoScrollConsole: true, showMetricSeconds: true, sidebarCollapsed: false, ambientGlow: true, compactDensity: false };
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('ncraft-live-preferences') ?? '{}') as Record<string, unknown>;
+      for (const key of Object.keys(defaults) as Array<keyof LivePreferences>) if (typeof saved[key] === 'boolean') defaults[key] = saved[key] as boolean;
+    } catch { /* Keep browser-only defaults if storage is unavailable. */ }
+    return defaults;
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem('ncraft-live-preferences', JSON.stringify(preferences)); } catch { /* Optional browser preference. */ }
+  }, [preferences]);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authenticated, setAuthenticated] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [activeSection, setActiveSection] = useState<PanelTabId>(initialPanelTab);
   const previousActiveSectionRef = useRef(activeSection);
   const animatePanelEntry = previousActiveSectionRef.current !== activeSection;
-  const [navMenuOpen, setNavMenuOpen] = useState(false);
-  const navMenuRef = useRef<HTMLDivElement>(null);
-  const navMenuButtonRef = useRef<HTMLButtonElement>(null);
   const [token, setToken] = useState('');
   const [loginUsername, setLoginUsername] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
@@ -123,7 +127,6 @@ export function LivePanelView() {
   }, []);
 
   const switchPanel = useCallback((nextTab: PanelTabId) => {
-    setNavMenuOpen(false);
     setActiveSection(nextTab);
     if (typeof window === 'undefined') return;
     const nextHash = `#${nextTab}`;
@@ -144,26 +147,6 @@ export function LivePanelView() {
     switchPanel(nextTab.id);
     window.requestAnimationFrame(() => document.getElementById(`mobile-tab-${nextTab.id}`)?.focus());
   }, [switchPanel]);
-
-  useEffect(() => {
-    if (!navMenuOpen) return undefined;
-    const handleOutsidePointer = (event: PointerEvent) => {
-      if (event.target instanceof Node && !navMenuRef.current?.contains(event.target)) setNavMenuOpen(false);
-    };
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      setNavMenuOpen(false);
-      navMenuButtonRef.current?.focus({ preventScroll: true });
-    };
-    document.addEventListener('pointerdown', handleOutsidePointer, true);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('pointerdown', handleOutsidePointer, true);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [navMenuOpen]);
 
   const [versions, setVersions] = useState<PublicVersion[]>([]);
   const deploymentVersionOptions = useMemo<GlideSelectOption[]>(() => versions.map((version) => ({
@@ -275,6 +258,8 @@ export function LivePanelView() {
         setAuthenticated(false);
         setStatus(null);
       } else {
+        // Do not keep presenting stale server/tunnel state as live on failure.
+        setStatus(null);
         setNotice((error as Error).message);
       }
     }
@@ -536,8 +521,8 @@ export function LivePanelView() {
 
   useEffect(() => {
     const viewport = logViewportRef.current;
-    if (viewport) viewport.scrollTop = viewport.scrollHeight;
-  }, [consoleLogs, activeSection]);
+    if (viewport && preferences.autoScrollConsole) viewport.scrollTop = viewport.scrollHeight;
+  }, [consoleLogs, activeSection, preferences.autoScrollConsole]);
 
   useEffect(() => {
     if (versions.length > 0 && !configuration.version && !status?.state.activeConfig) {
@@ -1299,128 +1284,56 @@ export function LivePanelView() {
                   : hasWorldChange
                     ? selectedWorld ? 'Reprendre ce monde & démarrer' : 'Créer & démarrer le monde'
                     : hasSettingsChanges ? 'Enregistrer les réglages' : 'Aucun changement';
-  const providerName = tunnelProvider === 'portwarp' ? 'Portwarp' : tunnelProvider === 'localtonet' ? 'Localtonet' : 'Playit';
+  const providerName = !status ? 'indisponible' : tunnelProvider === 'portwarp' ? 'Portwarp' : tunnelProvider === 'localtonet' ? 'Localtonet' : 'Playit';
   const versionEntry = activeConfig?.version
     ? versions.find((version) => version.version === activeConfig.version)
     : undefined;
-  const currentServerStatus = server?.status ?? 'stopped';
-  const tunnelStatus = activeTunnel?.status ?? 'starting';
+  const currentServerStatus = server?.status ?? 'unknown';
+  const tunnelStatus = activeTunnel?.status ?? 'unknown';
   const bedrockMayBeRunning = server?.status === 'running' || (server?.status === 'failed' && server.pid !== null);
   const startDisabled = !canOperate || isPipelineBusy || !activeConfig || !system?.bedrockBinary.ok || bedrockMayBeRunning || busyAction === 'stop';
   const stopDisabled = !canOperate || isPipelineBusy || busyAction === 'stop' || !bedrockMayBeRunning;
   const chatbot = status?.chatbot;
-  const chatbotPillStatus = chatbot?.status === 'online' ? 'running'
-    : chatbot?.status === 'failed' ? 'failed'
+  const chatbotPillStatus = !chatbot ? 'unknown' : chatbot.status === 'online' ? 'running'
+    : chatbot.status === 'failed' ? 'failed'
       : chatbot?.status === 'awaiting_approval' || chatbot?.status === 'connecting' ? 'starting' : 'stopped';
-  const chatbotPillLabel = !chatbot?.protocolSupported ? 'BUILD NON VALIDÉ'
+  const chatbotPillLabel = !chatbot ? 'INDISPONIBLE' : !chatbot.protocolSupported ? 'BUILD NON VALIDÉ'
     : chatbot?.status === 'online' ? 'ACTIF'
       : chatbot?.status === 'awaiting_approval' ? 'CODE À APPROUVER'
         : chatbot?.status === 'connecting' ? 'CONNEXION'
           : chatbot?.status === 'failed' ? 'ERREUR' : 'INACTIF';
 
   return (
-    <main className="ncraft-shell">
+    <main className="ncraft-shell live-panel-shell">
       <a className="skip-link" href="#main-content">Aller au contenu principal</a>
-      <div className="ncraft-ambient ncraft-ambient--magma" aria-hidden="true" />
-      <div className="ncraft-ambient ncraft-ambient--portal" aria-hidden="true" />
-      <div className="ncraft-grid-glow" aria-hidden="true" />
-      <NetherAmbientBackground />
+      {preferences.ambientGlow && <>
+        <div className="ncraft-ambient ncraft-ambient--magma" aria-hidden="true" />
+        <div className="ncraft-ambient ncraft-ambient--portal" aria-hidden="true" />
+        <div className="ncraft-grid-glow" aria-hidden="true" />
+        <NetherAmbientBackground />
+      </>}
 
-      <header className="ncraft-header">
-        <div className="ncraft-header__inner">
-          <a className="ncraft-brand" href="#overview" aria-label="Nebula Craft, accueil" translate="no" onClick={(event) => { event.preventDefault(); switchPanel('overview'); }}>
-            <motion.span className="brand-mark" whileHover={reduceMotion ? undefined : { scale: 1.04 }}>
-              <NebulaBrandMark />
-            </motion.span>
-            <span className="ncraft-brand__copy">
-              <strong className="ncraft-brand__name" translate="no">Nebula Craft</strong>
-              <small>BEDROCK CONTROL DECK</small>
-            </span>
-          </a>
-
-          <div className="ncraft-nav-shell" ref={navMenuRef}>
-            <button
-              ref={navMenuButtonRef}
-              type="button"
-              className="ncraft-nav-trigger"
-              aria-label={`Ouvrir la navigation · ${PANEL_TABS.find((tab) => tab.id === activeSection)?.label ?? 'Panneau'}`}
-              aria-haspopup="true"
-              aria-expanded={navMenuOpen}
-              aria-controls="ncraft-branched-navigation"
-              onClick={() => setNavMenuOpen((open) => !open)}
-            >
-              <Layers size={16} aria-hidden="true" />
-              <span><small>SECTIONS</small><strong>{PANEL_TABS.find((tab) => tab.id === activeSection)?.label ?? 'Panneau'}</strong></span>
-              <ChevronRight className={navMenuOpen ? 'is-open' : undefined} size={15} aria-hidden="true" />
-            </button>
-            <AnimatePresence initial={false}>
-              {navMenuOpen && (
-                <motion.div
-                  key="branched-navigation"
-                  id="ncraft-branched-navigation"
-                  className="ncraft-nav-popover"
-                  initial={reduceMotion ? false : { opacity: 0, y: -6, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={reduceMotion ? undefined : { opacity: 0, y: -5, scale: 0.98 }}
-                  transition={reduceMotion ? { duration: 0 } : { duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-                >
-                  <p className="ncraft-nav-popover__eyebrow">NAVIGATION DU PANNEAU</p>
-                  <BranchedMenu
-                    items={BRANCHED_NAV_ITEMS}
-                    active={activeSection}
-                    ariaLabel="Navigation du panneau"
-                    defaultOpen={0}
-                    onSelect={(value) => {
-                      switchPanel(value as PanelTabId);
-                      navMenuButtonRef.current?.focus({ preventScroll: true });
-                    }}
-                    width={260}
-                    rowHeight={34}
-                    indent={28}
-                    trunk={11}
-                    radius={7}
-                    fontSize={12}
-                    color="var(--nether-text)"
-                    accentColor="var(--nether-magma)"
-                    lineColor="rgba(234, 214, 245, 0.2)"
-                    className="ncraft-branched-menu"
-                  />
-                  <span className="sr-only">Appuie sur Échap pour fermer ce menu.</span>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          <div className="ncraft-header__actions">
-            <StatusPill status={currentServerStatus} />
-            <span className="panel-role-pill" title={`Compte ${authStatus?.username ?? 'inconnu'} · rôle ${panelRole ?? 'inconnu'}`}>
-              <Shield size={14} aria-hidden="true" /> {authStatus?.username ?? 'Compte'} · {panelRole ?? '—'}
-            </span>
-            <motion.button
-              type="button"
-              onClick={() => setAboutOpen(true)}
-              whileTap={reduceMotion ? undefined : { scale: 0.95 }}
-              className="icon-button about-trigger"
-            >
-              <Info size={17} aria-hidden="true" />
-              <span>À propos</span>
-            </motion.button>
-            <motion.button
-              type="button"
-              onClick={() => { void handleLogout(); }}
-              disabled={busyAction === 'logout'}
-              whileTap={reduceMotion ? undefined : { scale: 0.95 }}
-              className="icon-button logout-button"
-              aria-label="Déconnexion"
-              title="Déconnexion"
-            >
-              {busyAction === 'logout' ? <Loader2 className="spin-soft" size={17} /> : <LogOut size={17} />}
-              <span>Quitter</span>
-            </motion.button>
-          </div>
-        </div>
-      </header>
-
+      <LiveDashboardShell
+        activeTab={activeSection}
+        onSelectTab={switchPanel}
+        status={server?.status}
+        worldName={activeWorld?.name ?? activeConfig?.levelName}
+        version={activeConfig?.version}
+        username={authStatus?.username}
+        role={panelRole}
+        worlds={worlds}
+        alerts={status?.monitoring?.alerts ?? null}
+        preferences={preferences}
+        setPreferences={setPreferences}
+        startDisabled={startDisabled}
+        stopDisabled={stopDisabled}
+        logoutBusy={busyAction === 'logout'}
+        onStart={() => { void handleStart(); }}
+        onStop={() => { void handleStop(); }}
+        onLogout={() => { void handleLogout(); }}
+        onUpdate={() => switchPanel('deploy')}
+        onAbout={() => setAboutOpen(true)}
+      >
       <div id="main-content" tabIndex={-1} className="ncraft-main">
         <AnimatePresence initial={false}>
           {(notice || formError) && (
@@ -1472,6 +1385,7 @@ export function LivePanelView() {
               playitSetup={playitSetup}
               canOperate={canOperate}
               metricHistory={metricHistory}
+              showMetricSeconds={preferences.showMetricSeconds}
               versionEntry={versionEntry}
               onStart={() => { void handleStart(); }}
               onStop={() => { void handleStop(); }}
@@ -1527,6 +1441,7 @@ export function LivePanelView() {
                 onRemoveAdminField={removeAdminField}
                 onCopy={handleCopy}
               />
+              <AdvancedBedrockControls canOperate={canOperate} locked={configurationLocked || worldBusyId !== null} version={activeConfig?.version ?? null} world={activeConfig?.levelName ?? null} />
             </Suspense>
           )}
         </section>
@@ -1662,6 +1577,7 @@ export function LivePanelView() {
                 refreshStatus={refreshStatus}
                 onNotify={(tone, title, description) => pushPanelToast({ tone, title, description })}
               />
+              <RuntimeSettingsControls canAdmin={canAdmin} />
             </Suspense>
           )}
         </section>
@@ -1745,6 +1661,8 @@ export function LivePanelView() {
           );
         })}
       </nav>
+
+      </LiveDashboardShell>
 
       {panelToasts.length > 0 && (
         <div className="ncraft-toast-stack" role="region" aria-label="Notifications du panneau">

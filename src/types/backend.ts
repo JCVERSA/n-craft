@@ -84,6 +84,37 @@ export interface ScheduledRestartSnapshot {
 }
 export type ServerLifecycle = 'stopped' | 'stopping' | 'starting' | 'running' | 'failed';
 export type TunnelProvider = 'portwarp' | 'localtonet' | 'playit';
+
+/** Non-secret, restart-required settings editable only by an administrator. Null removes an override. */
+export interface RuntimeSettingsPatch {
+  provider?: TunnelProvider | null;
+  restartEnabled?: boolean | null;
+  restartTime?: string | null;
+  restartTimeZone?: string | null;
+  restartWarningMinutes?: number | null;
+}
+export interface RuntimeSettingsSnapshot {
+  active: { [K in keyof Required<RuntimeSettingsPatch>]: NonNullable<Required<RuntimeSettingsPatch>[K]> };
+  stored: { [K in keyof Required<RuntimeSettingsPatch>]: NonNullable<Required<RuntimeSettingsPatch>[K]> | null } | null;
+  externallyConfigured: string[];
+  /** Keys whose .env value changed since the dashboard override was saved. */
+  conflicts: string[];
+  editable: boolean;
+  error: string | null;
+}
+
+export interface AdvancedBedrockPatch {
+  tickDistance?: number;
+  playerIdleTimeout?: number;
+  compressionThreshold?: number;
+  texturePackRequired?: boolean;
+}
+export interface AdvancedBedrockSnapshot {
+  available: boolean;
+  values: { [K in keyof Required<AdvancedBedrockPatch>]: Required<AdvancedBedrockPatch>[K] | null } | null;
+  writable: Array<keyof AdvancedBedrockPatch>;
+  issues: string[];
+}
 export type PortwarpLifecycle =
   | 'starting'
   | 'client_missing'

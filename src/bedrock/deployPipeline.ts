@@ -5,6 +5,7 @@ import { BedrockConsole } from './console.ts';
 import { downloadBedrockArchive } from './download.ts';
 import { extractZipSafely } from './extractArchive.ts';
 import { ConfigurationError, updateBedrockConfiguration, writeBedrockConfiguration } from './configWriter.ts';
+import { writeAdvancedBedrockSettings } from './advancedSettings.ts';
 import { getMaxArchiveBytes } from './limits.ts';
 import { mergeBedrockRelease } from './installRelease.ts';
 import { BedrockRuntimeDependencies, type BedrockRuntimeSupport } from './runtimeDependencies.ts';
@@ -196,6 +197,29 @@ export class DeployPipeline {
     } finally {
       this.finishRun(runPromise);
     }
+  }
+
+  /** Exclusively update explicitly requested advanced properties while stopped. */
+  async saveAdvancedSettings(input: unknown): Promise<{ changed: boolean; backupName: string | null }> {
+    if (this.active || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
+    const snapshot = this.state.getSnapshot();
+    if (!snapshot.activeConfig) throw new ServerNotInstalledError();
+    if (this.bedrockConsole.isRunning || (snapshot.server.status !== 'stopped' && !(snapshot.server.status === 'failed' && snapshot.server.pid === null))) {
+      throw new ServerRunningError();
+    }
+    this.active = true;
+    let result: { changed: boolean; backupName: string | null } | undefined;
+    const runPromise = (async () => {
+      await assertNoSymlinkInPath(this.serverDirectory);
+      const directory = await lstat(this.serverDirectory);
+      const binary = await lstat(path.join(this.serverDirectory, 'bedrock_server'));
+      if (!directory.isDirectory() || directory.isSymbolicLink() || !binary.isFile() || binary.isSymbolicLink()) throw new ServerNotInstalledError();
+      if (this.bedrockConsole.isRunning || (this.state.getSnapshot().server.status !== 'stopped' &&
+          !(this.state.getSnapshot().server.status === 'failed' && this.state.getSnapshot().server.pid === null))) throw new ServerRunningError();
+      result = await writeAdvancedBedrockSettings(this.serverDirectory, snapshot.activeConfig!.version, input);
+    })();
+    this.activeRun = runPromise;
+    try { await runPromise; return result!; } finally { this.finishRun(runPromise); }
   }
 
   private async writeStoppedConfiguration(

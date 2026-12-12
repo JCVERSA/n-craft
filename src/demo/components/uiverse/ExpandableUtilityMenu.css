@@ -1,0 +1,212 @@
+/*
+ * From Uiverse.io by icochran10
+ * https://uiverse.io/icochran10/shaggy-quail-31
+ * MIT License — Copyright (c) icochran10
+ * Adapted for Nebula Craft Overview narrow-to-expanded utility dock
+ */
+
+.uiv-util-dock {
+  border-radius: 16px;
+  background-color: #15111f;
+  padding: 16px;
+}
+
+/* Desktop: narrow icon rail on left + expandable accordion panel on right */
+.uiv-util-shell {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  border-radius: 14px;
+  background-color: #120e1b;
+  border: 1px solid rgba(243, 238, 252, 0.06);
+  padding: 10px;
+  overflow: hidden;
+  transition:
+    border-color 220ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (min-width: 768px) {
+  .uiv-util-shell {
+    display: flex;
+    align-items: stretch;
+    gap: 10px;
+    width: 68px;
+    max-width: 100%;
+    transition:
+      width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 220ms cubic-bezier(0.2, 0, 0, 1),
+      box-shadow 220ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .uiv-util-shell[data-expanded='true'],
+  .uiv-util-shell:hover,
+  .uiv-util-shell:focus-within {
+    width: 100%;
+    border-color: rgba(167, 139, 250, 0.24);
+    box-shadow: 0 12px 28px rgba(7, 5, 13, 0.45);
+  }
+}
+
+.uiv-util-rail {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(243, 238, 252, 0.06);
+}
+
+@media (min-width: 768px) {
+  .uiv-util-rail {
+    flex-direction: column;
+    align-items: center;
+    width: 46px;
+    flex-shrink: 0;
+    padding-bottom: 0;
+    padding-right: 10px;
+    border-bottom: none;
+    border-right: 1px solid rgba(243, 238, 252, 0.06);
+  }
+}
+
+.uiv-util-rail__btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid rgba(243, 238, 252, 0.06);
+  background-color: #1c1728;
+  color: #b8aed0;
+  cursor: pointer;
+  flex-shrink: 0;
+  touch-action: manipulation;
+  transition:
+    background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+    color 160ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.uiv-util-rail__btn.is-active {
+  background-color: #2c2140;
+  border-color: rgba(167, 139, 250, 0.45);
+  color: #f3eefc;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .uiv-util-rail__btn:hover {
+    background-color: #241a35;
+    color: #f3eefc;
+  }
+}
+
+.uiv-util-rail__dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background-color: #8b5cf6;
+  color: #ffffff;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  border: 2px solid #120e1b;
+}
+
+.uiv-util-rail__dot--moss {
+  background-color: #16a34a;
+}
+
+.uiv-util-drawer {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 8px;
+}
+
+@media (min-width: 768px) {
+  .uiv-util-shell[data-expanded='false']:not(:hover):not(:focus-within) .uiv-util-drawer {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .uiv-util-drawer {
+    transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+
+.uiv-util-acc {
+  border-radius: 11px;
+  background-color: #1c1728;
+  border: 1px solid rgba(243, 238, 252, 0.05);
+  overflow: hidden;
+}
+
+.uiv-util-acc__trigger {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 12px;
+  background: transparent;
+  color: #b8aed0;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+    color 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.uiv-util-acc__trigger[aria-expanded='true'] {
+  background-color: #241a35;
+  color: #f3eefc;
+  box-shadow: inset 0 -1px 0 rgba(167, 139, 250, 0.35);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .uiv-util-acc__trigger:hover {
+    background-color: #241a35;
+    color: #f3eefc;
+  }
+}
+
+.uiv-util-dock__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background-color: rgba(139, 92, 246, 0.24);
+  color: #f3eefc;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.uiv-util-acc__body {
+  padding: 12px;
+  background-color: #15111f;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uiv-util-shell,
+  .uiv-util-rail__btn,
+  .uiv-util-acc__trigger,
+  .uiv-util-drawer {
+    transition-duration: 0.01ms !important;
+  }
+}

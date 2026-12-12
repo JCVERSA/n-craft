@@ -1,0 +1,193 @@
+/*
+ * From Uiverse.io by dexter-st
+ * https://uiverse.io/dexter-st/silent-earwig-80
+ * MIT License — Copyright (c) dexter-st
+ * Adapted for Nebula Craft Midnight Purple design system
+ */
+
+.uiv-copy-btn {
+  --uiv-copy-accent: #a78bfa;
+  --uiv-copy-accent-2: #69e5ea;
+  --uiv-copy-bg: #120e1b;
+  --uiv-copy-drawer: #241a35;
+  --uiv-copy-ink: #f3eefc;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 8px 15px;
+  border: 1px solid rgba(167, 139, 250, 0.16);
+  border-radius: 8px;
+  background-color: var(--uiv-copy-bg);
+  color: var(--uiv-copy-ink);
+  font-family: var(--font-sans, 'Space Grotesk', sans-serif);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  overflow: hidden;
+  touch-action: manipulation;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition:
+    background-color 180ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 180ms cubic-bezier(0.2, 0, 0, 1),
+    transform 120ms cubic-bezier(0.2, 0, 0, 1),
+    color 160ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.uiv-copy-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.uiv-copy-btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+/* Upper & lower sliding shutter drawers */
+.uiv-copy-btn__drawer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 50%;
+  background: var(--uiv-copy-drawer);
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 180ms ease;
+}
+
+.uiv-copy-btn__drawer--top {
+  top: 0;
+  transform: translateY(-102%);
+  border-bottom: 1px solid rgba(167, 139, 250, 0.32);
+}
+
+.uiv-copy-btn__drawer--bottom {
+  bottom: 0;
+  transform: translateY(102%);
+  border-top: 1px solid rgba(105, 229, 234, 0.28);
+}
+
+/* Expanding corner brackets */
+.uiv-copy-btn__bracket {
+  position: absolute;
+  z-index: 2;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  transition:
+    width 200ms cubic-bezier(0.2, 0, 0, 1),
+    height 200ms cubic-bezier(0.2, 0, 0, 1),
+    transform 200ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.uiv-copy-btn__bracket--tl {
+  top: 3px;
+  left: 3px;
+  border-top: 2px solid var(--uiv-copy-accent);
+  border-left: 2px solid var(--uiv-copy-accent);
+  border-top-left-radius: 5px;
+}
+
+.uiv-copy-btn__bracket--tr {
+  top: 3px;
+  right: 3px;
+  border-top: 2px solid var(--uiv-copy-accent);
+  border-right: 2px solid var(--uiv-copy-accent);
+  border-top-right-radius: 5px;
+}
+
+.uiv-copy-btn__bracket--bl {
+  bottom: 3px;
+  left: 3px;
+  border-bottom: 2px solid var(--uiv-copy-accent-2);
+  border-left: 2px solid var(--uiv-copy-accent-2);
+  border-bottom-left-radius: 5px;
+}
+
+.uiv-copy-btn__bracket--br {
+  bottom: 3px;
+  right: 3px;
+  border-bottom: 2px solid var(--uiv-copy-accent-2);
+  border-right: 2px solid var(--uiv-copy-accent-2);
+  border-bottom-right-radius: 5px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .uiv-copy-btn:hover:not(:disabled),
+  .uiv-copy-btn:focus-visible:not(:disabled) {
+    border-color: rgba(167, 139, 250, 0.42);
+    box-shadow: 0 6px 18px rgba(139, 92, 246, 0.2);
+  }
+
+  .uiv-copy-btn:hover:not(:disabled) .uiv-copy-btn__drawer--top,
+  .uiv-copy-btn:focus-visible:not(:disabled) .uiv-copy-btn__drawer--top {
+    transform: translateY(-20%);
+  }
+
+  .uiv-copy-btn:hover:not(:disabled) .uiv-copy-btn__drawer--bottom,
+  .uiv-copy-btn:focus-visible:not(:disabled) .uiv-copy-btn__drawer--bottom {
+    transform: translateY(20%);
+  }
+
+  .uiv-copy-btn:hover:not(:disabled) .uiv-copy-btn__bracket,
+  .uiv-copy-btn:focus-visible:not(:disabled) .uiv-copy-btn__bracket {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+.uiv-copy-btn__content {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.uiv-copy-btn[data-copy-state='copied'] {
+  --uiv-copy-accent: #9be6b0;
+  --uiv-copy-accent-2: #69e5ea;
+  --uiv-copy-drawer: rgba(22, 101, 52, 0.34);
+  border-color: rgba(155, 230, 176, 0.42);
+  color: #9be6b0;
+}
+
+.uiv-copy-btn[data-copy-state='copied'] .uiv-copy-btn__drawer--top,
+.uiv-copy-btn[data-copy-state='copied'] .uiv-copy-btn__drawer--bottom {
+  transform: translateY(0);
+}
+
+.uiv-copy-btn[data-copy-state='copied'] .uiv-copy-btn__bracket {
+  width: 14px;
+  height: 14px;
+}
+
+.uiv-copy-btn[data-copy-state='error'] {
+  --uiv-copy-accent: #ff8f92;
+  --uiv-copy-accent-2: #ffb875;
+  --uiv-copy-drawer: rgba(153, 27, 27, 0.34);
+  border-color: rgba(255, 143, 146, 0.45);
+  color: #ff8f92;
+}
+
+.uiv-copy-btn[data-copy-state='error'] .uiv-copy-btn__drawer--top,
+.uiv-copy-btn[data-copy-state='error'] .uiv-copy-btn__drawer--bottom {
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uiv-copy-btn,
+  .uiv-copy-btn__bracket,
+  .uiv-copy-btn__drawer {
+    transition-duration: 0.01ms !important;
+  }
+}

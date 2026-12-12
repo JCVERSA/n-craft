@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- The simulation must not fetch, open WebSockets, or submit forms to the live API. -->
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'" />
+    <title translate="no">Nebula Craft — Démo isolée</title>
+    <meta name="description" content="Démo isolée : toutes les données et actions sont simulées." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
+    <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#0B0912" />
+    <meta property="og:title" content="Nebula Craft — Démo isolée" />
+    <meta property="og:description" content="Démo isolée : toutes les données et actions sont simulées." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body class="bg-[#0B0912] text-[#F1ECFA] antialiased selection:bg-[#A78BFA]/30 selection:text-[#F8F5FF]">
+    <div id="root"></div>
+    <script type="module" src="/src/demo/main.tsx"></script>
+  </body>
+</html>

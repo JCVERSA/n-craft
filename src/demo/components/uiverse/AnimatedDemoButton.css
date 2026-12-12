@@ -1,0 +1,155 @@
+/*
+ * From Uiverse.io by morgan_9597 (Typovrak)
+ * https://uiverse.io/morgan_9597/slimy-grasshopper-33
+ * MIT License — Copyright (c) 2024 Typovrak (morgan_9597)
+ * Adapted for Nebula Craft Midnight Purple palette
+ */
+
+.uiv-demo-btn {
+  --uiv-demo-bg: #ffb875;
+  --uiv-demo-ink: #15111f;
+  --uiv-demo-badge-bg: #8b5cf6;
+  --uiv-demo-badge-ink: #f3eefc;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 42px;
+  margin-bottom: 2px;
+  padding: 6px 12px 6px 8px;
+  border: 1px solid rgba(255, 213, 168, 0.55);
+  border-radius: 11px;
+  background: linear-gradient(135deg, #ffc485 0%, #f59e0b 100%);
+  color: var(--uiv-demo-ink);
+  font-family: var(--font-sans, 'Space Grotesk', sans-serif);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow:
+    0 2px 0 #92400e,
+    0 8px 18px rgba(245, 158, 11, 0.2);
+  transition:
+    transform 180ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 180ms cubic-bezier(0.2, 0, 0, 1),
+    filter 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.uiv-demo-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.uiv-demo-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow:
+    0 1px 0 #92400e,
+    0 4px 10px rgba(245, 158, 11, 0.2);
+}
+
+.uiv-demo-btn__icon-wrap {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background-color: rgba(21, 17, 31, 0.16);
+  color: var(--uiv-demo-ink);
+  flex-shrink: 0;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.uiv-demo-btn__label {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uiv-demo-btn__badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 24px;
+  height: 21px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background-color: var(--uiv-demo-badge-bg);
+  color: var(--uiv-demo-badge-ink);
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 6px rgba(11, 9, 18, 0.38);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.uiv-demo-btn__ping {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background-color: #69e5ea;
+  box-shadow: 0 0 0 2px #8b5cf6;
+  animation: uiv-demo-ping 2.2s ease-out infinite;
+}
+
+@keyframes uiv-demo-ping {
+  0%, 100% {
+    transform: scale(0.9);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 1;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .uiv-demo-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow:
+      0 3px 0 #92400e,
+      0 12px 24px rgba(255, 184, 117, 0.3);
+    filter: brightness(1.04);
+  }
+
+  .uiv-demo-btn:hover:not(:disabled) .uiv-demo-btn__icon-wrap {
+    transform: translateX(1px) rotate(-12deg) scale(1.06);
+    background-color: rgba(21, 17, 31, 0.24);
+  }
+
+  .uiv-demo-btn:hover:not(:disabled) .uiv-demo-btn__badge {
+    transform: translateY(-1px) scale(1.05);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uiv-demo-btn,
+  .uiv-demo-btn__icon-wrap,
+  .uiv-demo-btn__badge {
+    transition-duration: 0.01ms !important;
+  }
+
+  .uiv-demo-btn__ping {
+    animation: none !important;
+  }
+
+  .uiv-demo-btn:hover:not(:disabled),
+  .uiv-demo-btn:hover:not(:disabled) .uiv-demo-btn__icon-wrap,
+  .uiv-demo-btn:hover:not(:disabled) .uiv-demo-btn__badge {
+    transform: none !important;
+  }
+}
