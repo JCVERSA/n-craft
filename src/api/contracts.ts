@@ -1,6 +1,6 @@
 import type { MonitoringSnapshot } from '../monitoring.ts';
 import type {
-  ChatbotSnapshot, ConsoleLog, DeployConfiguration, ManagedPlayer, ManagedWorld,
+  AuditEvent, ChatbotSnapshot, ConsoleLog, DeployConfiguration, ManagedPlayer, ManagedWorld,
   PersistentPanelState, PlayitSetupSnapshot, PortwarpLoginSnapshot, RecoverySnapshot,
   ScheduledRestartSnapshot, SnapshotManagerSnapshot, SystemPreflight, TunnelProvider, VersionEntry,
 } from '../types/backend.ts';
@@ -185,6 +185,19 @@ export function parsePlayerList(value: unknown): { players: ManagedPlayer[]; adm
     check(text(player.firstSeenAt) && text(player.lastSeenAt));
   }
   return value as { players: ManagedPlayer[]; admins: string[] };
+}
+
+/** Admin-only audit responses are validated before they enter the dashboard. */
+export function parseAuditList(value: unknown): { events: AuditEvent[] } {
+  const result = object(value);
+  check(Array.isArray(result.events));
+  for (const item of result.events) {
+    const event = object(item);
+    check(text(event.id) && text(event.timestamp) && !Number.isNaN(Date.parse(event.timestamp))
+      && text(event.actor) && text(event.action) && text(event.detail)
+      && oneOf(event.role, ['owner', 'admin', 'operator', 'viewer']));
+  }
+  return value as { events: AuditEvent[] };
 }
 
 export function parseConsoleLog(value: unknown): ConsoleLog {

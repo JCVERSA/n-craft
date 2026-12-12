@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  Bell, ChevronRight, GitBranch, Info, LogOut, Menu, PanelLeftClose, PanelLeftOpen,
+  Bell, ChevronRight, GitBranch, LogOut, Menu,
   Play, Search, Settings2, ShieldCheck, Square,
 } from 'lucide-react';
-import { NebulaBrandMark } from './NebulaBrandMark.tsx';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { SidebarNav } from './SidebarNav.tsx';
+import { RESOLVED_NAV_GROUPS } from '../navigation/shellNavigation.ts';
 import { NebulaModal } from './NebulaModal.tsx';
 import { StatusPill } from '../views/panel/PanelPrimitives.tsx';
 import { PANEL_TABS, type PanelTabId } from '../views/panel/panelHelpers.ts';
 import type { ManagedWorld, OperationAlert, PanelRole, ServerLifecycle } from '../types/backend.ts';
 import './LiveDashboardShell.css';
+import './referenceShell.css';
 
 export interface LivePreferences {
   autoScrollConsole: boolean;
@@ -17,12 +20,6 @@ export interface LivePreferences {
   ambientGlow: boolean;
   compactDensity: boolean;
 }
-
-const GROUPS: Array<{ label: string; ids: PanelTabId[] }> = [
-  { label: 'Espace de travail', ids: ['overview', 'deploy', 'worlds'] },
-  { label: 'Exploitation', ids: ['diagnostics', 'operations', 'console'] },
-  { label: 'Création', ids: ['pixel-studio'] },
-];
 
 interface ShellProps {
   activeTab: PanelTabId;
@@ -38,6 +35,7 @@ interface ShellProps {
   setPreferences: (next: LivePreferences) => void;
   startDisabled: boolean;
   stopDisabled: boolean;
+  stopActionVisible: boolean;
   logoutBusy: boolean;
   onStart: () => void;
   onStop: () => void;
@@ -49,7 +47,7 @@ interface ShellProps {
 
 export function LiveDashboardShell({
   activeTab, onSelectTab, status, worldName, version, username, role, worlds, alerts,
-  preferences, setPreferences, startDisabled, stopDisabled, logoutBusy, onStart, onStop, onLogout, onUpdate, onAbout, children,
+  preferences, setPreferences, startDisabled, stopDisabled, stopActionVisible, logoutBusy, onStart, onStop, onLogout, onUpdate, onAbout, children,
 }: ShellProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -79,44 +77,15 @@ export function LiveDashboardShell({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const navigation = (isCompact: boolean) => GROUPS.map((group) => (
-    <div className="live-sidebar-group" key={group.label}>
-      {!isCompact && <span className="live-sidebar-label">{group.label}</span>}
-      {group.ids.map((id) => {
-        const item = PANEL_TABS.find((tab) => tab.id === id)!;
-        const Icon = item.icon;
-        return <button type="button" key={id} className={`live-sidebar-link${activeTab === id ? ' is-active' : ''}`}
-          aria-current={activeTab === id ? 'page' : undefined} title={isCompact ? item.label : undefined}
-          aria-label={isCompact ? item.label : undefined} onClick={() => select(id)}>
-          <Icon size={17} aria-hidden="true" />{!isCompact && <span>{item.label}</span>}
-        </button>;
-      })}
-    </div>
-  ));
-
   return (
     <div className={`live-dashboard${collapsed ? ' live-dashboard--collapsed' : ''}${preferences.compactDensity ? ' live-dashboard--dense' : ''}`}>
-      <aside className="live-sidebar" aria-label="Navigation principale">
-        <div className="live-sidebar-brand">
-          <span className="live-brand-icon"><NebulaBrandMark /></span>
-          {!collapsed && <div><strong translate="no">Nebula Craft</strong><small>Bedrock Control Deck</small></div>}
-          <button type="button" className="live-icon-button live-sidebar-collapse" onClick={() => setPreferences({ ...preferences, sidebarCollapsed: !collapsed })}
-            aria-label={collapsed ? 'Développer la navigation' : 'Réduire la navigation'} aria-expanded={!collapsed}>
-            {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-          </button>
-        </div>
-        <nav className="live-sidebar-nav" aria-label="Sections du panneau">{navigation(collapsed)}</nav>
-        {!collapsed && <div className="live-instance">
-          <small>INSTANCE ACTIVE</small><strong>{worldName || (status ? 'Aucun monde déployé' : 'État indisponible')}</strong>
-          <span>{version ? `BDS ${version}` : status ? 'Version non déployée' : 'Version indisponible'}</span><StatusPill status={status ?? 'unknown'} />
-        </div>}
-        <div className="live-sidebar-bottom">
-          <button type="button" onClick={() => setSettingsOpen(true)} title={collapsed ? 'Préférences' : undefined}><Settings2 size={16} />{!collapsed && 'Préférences'}</button>
-          <button type="button" onClick={onAbout} title={collapsed ? 'À propos' : undefined}><Info size={16} />{!collapsed && 'À propos'}</button>
-          <a href="/demo.html" title={collapsed ? 'Démo isolée' : undefined}><span aria-hidden="true">✦</span>{!collapsed && 'Démo isolée'}</a>
-          <button type="button" onClick={onLogout} disabled={logoutBusy} title={collapsed ? 'Déconnexion' : undefined}><LogOut size={16} />{!collapsed && (logoutBusy ? 'Déconnexion…' : 'Déconnexion')}</button>
-        </div>
-      </aside>
+      <SidebarNav
+        activeTab={activeTab} onSelectTab={select} serverStatus={status}
+        activeWorldName={worldName || (status ? 'Aucun monde déployé' : 'État indisponible')}
+        bdsVersion={version ?? null} username={username ?? 'Compte'} role={role}
+        collapsed={collapsed} onToggleCollapse={() => setPreferences({ ...preferences, sidebarCollapsed: !collapsed })}
+        onOpenSettings={() => setSettingsOpen(true)} onOpenAbout={onAbout} onLogout={onLogout} logoutBusy={logoutBusy}
+      />
 
       <div className="live-workspace">
         <header className="live-topbar">
@@ -126,7 +95,7 @@ export function LiveDashboardShell({
           </button>
           <div className="live-topbar-actions">
             <div className="live-topbar-status"><StatusPill status={status ?? 'unknown'} /></div>
-            {status === 'running' ? <button type="button" className="live-quick-action is-stop" disabled={stopDisabled} onClick={onStop}><Square size={13} fill="currentColor" /> Arrêter</button>
+            {stopActionVisible ? <button type="button" className="live-quick-action is-stop" disabled={stopDisabled} onClick={onStop}><Square size={13} fill="currentColor" /> Arrêter</button>
               : <button type="button" className="live-quick-action" disabled={startDisabled} onClick={onStart}><Play size={13} fill="currentColor" /> Démarrer</button>}
             <button type="button" className="live-icon-button" aria-label="Gérer les versions Bedrock" title="Gérer les versions Bedrock" onClick={onUpdate}><GitBranch size={16} /></button>
             <button type="button" className="live-icon-button live-alert-button" aria-label={alerts ? `Alertes réelles : ${alerts.length}` : 'Alertes indisponibles'} onClick={() => setAlertsOpen(true)}>
@@ -142,7 +111,17 @@ export function LiveDashboardShell({
       </div>
 
       {mobileOpen && <NebulaModal title="Navigation" icon={Menu} size="compact" onClose={() => setMobileOpen(false)}>
-        <nav className="live-mobile-navigation" aria-label="Sections du panneau">{navigation(false)}</nav>
+        <nav className="nc-bento-shell" aria-label="Sections du panneau">
+          {RESOLVED_NAV_GROUPS.map((group) => <div key={group.id}>
+            <div className="live-mobile-group-title">{group.label}</div>
+            <div className="nc-bento-grid">{group.items.map((item) => <button
+              type="button" key={item.id} className={`nc-bento-tile${activeTab === item.id ? ' is-active' : ''}`}
+              aria-current={activeTab === item.id ? 'page' : undefined} onClick={() => select(item.id)}>
+              <HugeiconsIcon icon={item.icon} size={18} strokeWidth={1.9} aria-hidden="true" />
+              <span>{item.label}</span>
+            </button>)}</div>
+          </div>)}
+        </nav>
         <div className="live-modal-actions"><button type="button" onClick={() => { setMobileOpen(false); setSettingsOpen(true); }}><Settings2 size={15} /> Préférences</button>
           <a href="/demo.html">Démo isolée <ChevronRight size={14} /></a>
           <button type="button" onClick={onLogout} disabled={logoutBusy}><LogOut size={15} /> {logoutBusy ? 'Déconnexion…' : 'Déconnexion'}</button></div>
@@ -179,6 +158,7 @@ export function LiveDashboardShell({
             <span>{label}</span><input type="checkbox" checked={preferences[key]} onChange={(event) => setPreferences({ ...preferences, [key]: event.target.checked })} />
           </label>)}
         </div>
+        <a className="nether-btn nether-btn--quiet" href="/demo.html">Ouvrir la démo isolée</a>{' '}
         <button type="button" className="nether-btn nether-btn--primary" onClick={() => setSettingsOpen(false)}>Terminé</button>
       </NebulaModal>}
     </div>

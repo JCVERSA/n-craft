@@ -14,7 +14,7 @@ The reference is a client-side prototype. Its `src/data/mockPanelData.ts`, `src/
 
 `index.html` loads `src/main.tsx` → `src/App.tsx` → the existing authenticated `LivePanelView`. Its section navigation currently uses URL hashes. Express in `server.ts` remains the application server: it mounts the existing authentication and server API routers, embeds Vite in development, and serves `dist/` with an `index.html` fallback in production. The existing console bridge upgrades `/api/server/console` on the same server. `demo.html` and `src/demo/` are a separate, explicitly simulated, same-origin build entry pending removal in Step 3F; their CSP blocks connections and forms, but is not a malicious-script sandbox.
 
-The approved interface was **not** integrated in Step 3A. The existing live panel remains in place; the local Step 3B changes harden its API and session boundary without importing the reference simulation. Browser-local Pixel Studio projects and exports are not deleted.
+Step 3A did not integrate the approved interface; Step 3B hardened the existing API/session boundary. Phase 3C adapts the pinned shell and overview to the same authenticated application, without importing the reference simulator. See [the 3C feature-parity checklist](PHASE_3C_FEATURE_PARITY.md). Browser-local Pixel Studio projects and exports are preserved.
 
 ## Integration shape
 
@@ -24,7 +24,7 @@ The approved interface was **not** integrated in Step 3A. The existing live pane
 4. Connect each view to the existing service first: status/monitoring/worlds/players/snapshots for overview; catalog, configuration and deployment for deploy; world/pack/snapshot services for worlds; network checks and diagnostics for diagnostics; settings, recovery, players and audit for operations; the authenticated console bridge for console. Examine the exact response and permission for each action. An accepted request or a write to stdin is not confirmation of completed execution.
 5. Implement genuinely missing capabilities only where supported and tested. World switching needs backend authorization, confirmation, coordination, backups, bounded recovery and evidence of the running world before success. Individual player ping remains unavailable unless a reliable player-specific source is established; endpoint probes are not player ping.
 6. Preserve and test the Step 3B backend restrictions on raw console, XUIDs, diagnostic exports, operator commands and forwarded headers when adding any new view or endpoint. Hidden controls are not authorization, and unreviewed free-form fields or new routes can reintroduce disclosure.
-7. Remove the old demo and Pixel Studio in their authorized cleanup step, preserving shared Bedrock chatbot AI dependencies and `PixelArtSwitch`. Do not clear browser storage or delete existing local Pixel Studio projects or exports.
+7. The isolated old demo remains pending a separately authorized cleanup; preserve Pixel Studio and its browser-local data. Do not clear browser storage or delete existing projects or exports.
 
 The reference and target declare compatible versions of React, Vite, the Vite React/Tailwind plugins, fonts, icon libraries and motion. Both declare `tailwindcss` directly. Reassess dependency needs when porting; the existing lockfile remains authoritative.
 
@@ -52,10 +52,10 @@ NCRAFT_PLAYWRIGHT_MODULE=/tmp/ncraft-browser/node_modules/playwright-core/index.
 NCRAFT_BROWSER_EXECUTABLE=/path/to/chromium node tests/browserSession.smoke.mjs
 ```
 
-If Chromium needs additional shared libraries, set `NCRAFT_BROWSER_LIB_PATH` for that test. Its temporary HTTP panel listens on a random port; run it only in a trusted local/test environment. The smoke test covers account creation, operator settings submission with preserved XUIDs, cancelled refreshes, role-change responses and dialogs, and live revocation. It does not establish production proxy, real Bedrock, or public-network behavior.
+If Chromium needs additional shared libraries, set `NCRAFT_BROWSER_LIB_PATH` for that test. Its temporary HTTP panel listens on a random port; run it only in a trusted local/test environment. The smoke test covers live overview data and failure recovery, responsive/hash navigation, account creation, operator settings submission with preserved XUIDs, cancelled and out-of-order refreshes, delayed audit and role-change responses, keyboard focus and dialogs, and live revocation. It does not establish production proxy, real Bedrock, or public-network behavior.
 
 ## Owner decisions and release gates
 
-- New servers are to use `online-mode=false`; existing servers retain their current value. Implement this only in the later creation flow, with a clear warning about disabled Xbox authentication and impersonation risk. Step 3A does not change a default or rewrite any installation.
+- New servers use `online-mode=false`; existing configurations retain their current value. Disabled Xbox authentication permits impersonation. Phase 3C does not rewrite any installation.
 - Audit/diagnostic retention, a separate Bedrock test environment, and downloaded Bedrock artifact verification policy remain undecided. Preserve existing safe behavior, avoid destructive retention changes, and do not claim live Bedrock or production verification. Do not weaken archive validation or execute unverified binaries in production.
-- Future checkpoints must test affected features, inspect the diff, commit, push only the designated integration branch and verify the exact remote commit before proceeding. Step 3B is local only until the owner establishes that a branch push is safe and authorizes it; no subsequent step is implied.
+- Checkpoints test affected features, inspect the diff, commit, push only the designated integration branch and verify the exact remote commit. Phase 3C is authorized; later phases require separate authorization. No VPS deployment is implied.

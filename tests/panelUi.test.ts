@@ -208,6 +208,7 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
     versionsAvailable: true,
     isValidImportVersion: true,
     worlds: [world],
+    worldsLoad: 'ready' as const,
     activeWorld: world,
     startDisabled: false,
     worldManagerError: '',
@@ -284,6 +285,14 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
   }));
   assert.match(adminMarkup, /Exporter/);
   assert.match(adminMarkup, /> Supprimer</);
+
+  const failedMarkup = renderToStaticMarkup(h(WorldsPanel, {
+    ...baseProps, worlds: [], worldsLoad: 'error', readyPackWorlds: [], activeWorld: undefined,
+    canOperate: false, canAdmin: false, configurationLocked: true,
+  }));
+  assert.match(failedMarkup, /Liste des mondes indisponible/);
+  assert.doesNotMatch(failedMarkup, /Aucune sauvegarde enregistrée/);
+  assert.doesNotMatch(failedMarkup, /<button[^>]*disabled=""[^>]*>[^<]*<svg[^>]*>[^]*?Actualiser/);
 });
 
 test('OperationsView reserves snapshot and diagnostic downloads for admins', () => {
@@ -318,6 +327,7 @@ test('OperationsView reserves snapshot and diagnostic downloads for admins', () 
       role: 'viewer',
       authStatus: { configured: true, authenticated: true, role: 'viewer', username: 'lecteur' },
       worlds: [world],
+      worldsLoad: 'ready',
       state: null,
       system: null,
       snapshots,
@@ -328,12 +338,15 @@ test('OperationsView reserves snapshot and diagnostic downloads for admins', () 
     })),
   );
   assert.doesNotMatch(viewerHtml, /\/api\/server\/snapshots\/snap-1234567890\/download/);
+  assert.match(viewerHtml, /Alertes indisponibles/);
+  assert.doesNotMatch(viewerHtml, /Aucune alerte active/);
 
   const operatorHtml = renderToStaticMarkup(
     h(DialogProvider, null, h(OperationsView, {
       role: 'operator',
       authStatus: { configured: true, authenticated: true, role: 'operator', username: 'operateur' },
       worlds: [world],
+      worldsLoad: 'ready',
       state: null,
       system: null,
       snapshots,
@@ -350,7 +363,7 @@ test('OperationsView reserves snapshot and diagnostic downloads for admins', () 
     h(DialogProvider, null, h(OperationsView, {
       role: 'admin',
       authStatus: { configured: true, authenticated: true, role: 'admin', username: 'admin' },
-      worlds: [world], state: null, system: null, snapshots, recovery: null, monitoring: null,
+      worlds: [world], worldsLoad: 'ready', state: null, system: null, snapshots, recovery: null, monitoring: null,
       refreshStatus: async () => undefined, onNotify: () => undefined,
     })),
   );

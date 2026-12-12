@@ -13,7 +13,7 @@ test('live navigation shows the actual account, available sections, Pixel Studio
     activeTab: 'overview', onSelectTab: () => undefined, status: 'stopped', worldName: undefined, version: undefined,
     username: 'lecteur-test', role: 'viewer', worlds: [], alerts: null,
     preferences: { autoScrollConsole: true, showMetricSeconds: true, sidebarCollapsed: false, ambientGlow: true, compactDensity: false },
-    setPreferences: () => undefined, startDisabled: true, stopDisabled: true, logoutBusy: false,
+    setPreferences: () => undefined, startDisabled: true, stopDisabled: true, stopActionVisible: false, logoutBusy: false,
     onStart: () => undefined, onStop: () => undefined, onLogout: () => undefined,
     onUpdate: () => undefined, onAbout: () => undefined, children: h('div', null, 'Contenu réel'),
   }));
@@ -22,6 +22,19 @@ test('live navigation shows the actual account, available sections, Pixel Studio
   assert.match(html, /Alertes indisponibles/);
   assert.doesNotMatch(html, /switchDemoRole|Simulated Login|simulation preview/);
   assert.match(html, /disabled=""[^>]*>.*Démarrer/s);
+});
+
+test('a failed but still-running process exposes stop, not a misleading start action', () => {
+  const html = renderToStaticMarkup(h(LiveDashboardShell, {
+    activeTab: 'overview', onSelectTab: () => undefined, status: 'failed', worldName: undefined, version: undefined,
+    username: 'admin-test', role: 'admin', worlds: [], alerts: null,
+    preferences: { autoScrollConsole: true, showMetricSeconds: true, sidebarCollapsed: false, ambientGlow: true, compactDensity: false },
+    setPreferences: () => undefined, startDisabled: true, stopDisabled: false, stopActionVisible: true, logoutBusy: false,
+    onStart: () => undefined, onStop: () => undefined, onLogout: () => undefined,
+    onUpdate: () => undefined, onAbout: () => undefined, children: null,
+  }));
+  assert.match(html, /live-quick-action is-stop[^>]*>.*Arrêter/s);
+  assert.doesNotMatch(html, /live-quick-action"[^>]*>.*Démarrer/s);
 });
 
 test('settings components do not present mock values and reserve panel runtime controls for admins', () => {

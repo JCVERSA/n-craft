@@ -101,11 +101,13 @@ export function BedrockMetricsChart({ samples, serverStatus, showSeconds = true 
   const cpuPath = makePath(visibleSamples, now, (sample) => sample.cpuPercent, 100);
   const memoryPath = makePath(visibleSamples, now, (sample) => sample.memoryBytes, memoryScaleBytes);
   const measurementIsFresh = Boolean(latest && now - latest.timestamp <= 25_000 && serverStatus === 'running');
-  const helperText = !latest
-    ? serverStatus === 'running' ? 'En attente de la première mesure Bedrock…' : 'Les mesures apparaîtront au prochain démarrage de Bedrock.'
-    : serverStatus === 'running'
-      ? `Processus Bedrock · mesure ${formatAge(latest.timestamp, now)} · échantillonnage toutes les 10 s`
-      : `Bedrock ${serverStatus === 'stopped' ? 'est arrêté' : 'n’est pas en ligne'} · dernière mesure ${formatAge(latest.timestamp, now)}`;
+  const helperText = !serverStatus
+    ? latest ? `État Bedrock indisponible · dernière mesure ${formatAge(latest.timestamp, now)}` : 'État Bedrock et mesures actuelles indisponibles'
+    : !latest
+      ? serverStatus === 'running' ? 'En attente de la première mesure Bedrock…' : 'Les mesures apparaîtront au prochain démarrage de Bedrock'
+      : serverStatus === 'running'
+        ? `Processus Bedrock · mesure ${formatAge(latest.timestamp, now)} · échantillonnage toutes les 10 s`
+        : `Bedrock ${serverStatus === 'stopped' ? 'est arrêté' : 'n’est pas en ligne'} · dernière mesure ${formatAge(latest.timestamp, now)}`;
   const xLabels = [now - BEDROCK_METRICS_WINDOW_MS, now - BEDROCK_METRICS_WINDOW_MS / 2, now];
   const memoryTicks = [memoryScaleGiB, memoryScaleGiB / 2, 0];
 
@@ -120,7 +122,7 @@ export function BedrockMetricsChart({ samples, serverStatus, showSeconds = true 
         <div className="nether-card__identity">
           <span className="nether-card__icon nether-card__icon--portal" aria-hidden="true"><Activity size={18} /></span>
           <div className="min-w-0">
-            <p className="nether-eyebrow">TÉLÉMÉTRIE EN DIRECT</p>
+            <p className="nether-eyebrow">TÉLÉMÉTRIE BEDROCK</p>
             <h2 className="nether-card__title">Charge Bedrock</h2>
             <p className="nether-card__description">Historique glissant des cinq dernières minutes</p>
           </div>

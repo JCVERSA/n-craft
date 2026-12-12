@@ -36,6 +36,7 @@ export interface WorldsPanelProps {
   versionsAvailable: boolean;
   isValidImportVersion: boolean;
   worlds: ManagedWorld[];
+  worldsLoad: 'loading' | 'ready' | 'error';
   activeWorld: ManagedWorld | undefined;
   startDisabled: boolean;
   worldManagerError: string;
@@ -92,6 +93,7 @@ export function WorldsPanel({
   versionsAvailable,
   isValidImportVersion,
   worlds,
+  worldsLoad,
   activeWorld,
   startDisabled,
   worldManagerError,
@@ -157,11 +159,11 @@ export function WorldsPanel({
         icon={Database}
         accent="moss"
         className="world-manager-card"
-        action={<span className="world-manager-count">{worlds.length} monde{worlds.length === 1 ? '' : 's'}</span>}
+        action={<span className="world-manager-count">{worldsLoad === 'ready' ? `${worlds.length} monde${worlds.length === 1 ? '' : 's'}` : 'Indisponible'}</span>}
       >
         <div className="world-manager-toolbar">
           <p><ShieldCheck size={15} /> Les opérations de gestion nécessitent l’arrêt de Bedrock. Export recommandé avant suppression.</p>
-          <motion.button type="button" onClick={onRefreshWorlds} disabled={configurationLocked} whileTap={reduceMotion ? undefined : { scale: 0.96 }} className="nether-btn nether-btn--quiet nether-btn--tiny">
+          <motion.button type="button" onClick={onRefreshWorlds} whileTap={reduceMotion ? undefined : { scale: 0.96 }} className="nether-btn nether-btn--quiet nether-btn--tiny">
             <RefreshCw size={14} /> Actualiser
           </motion.button>
         </div>
@@ -206,7 +208,12 @@ export function WorldsPanel({
           <p className="world-import-footnote">L’archive est vérifiée et extraite avec des limites de taille; un dossier temporaire est utilisé. Le monde n’est ajouté à la liste qu’après validation, et tout nom de dossier est généré côté serveur.</p>
         </div>
 
-        {worlds.length === 0 ? (
+        {worldsLoad !== 'ready' ? (
+          <div className="world-manager-empty" role="status"><Globe size={25} />
+            <strong>{worldsLoad === 'loading' ? 'Chargement des mondes…' : 'Liste des mondes indisponible'}</strong>
+            <span>Actualise la liste pour obtenir les données du serveur.</span>
+          </div>
+        ) : worlds.length === 0 ? (
           <div className="world-manager-empty">
             <Globe size={25} />
             <strong>Aucune sauvegarde enregistrée</strong>

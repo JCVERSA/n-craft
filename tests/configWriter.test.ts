@@ -107,3 +107,20 @@ test('updates only changed Bedrock properties and keeps unrelated server setting
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('preserves an existing online-mode=true configuration during recovery and unrelated updates', async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'nebula-existing-online-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const previous = validateDeployConfiguration(validInput, allowedVersions);
+  const next = validateDeployConfiguration({ ...validInput, serverName: 'Renamed existing' }, allowedVersions);
+  const original = 'server-name=Nebula Test\nonline-mode=true\ncustom-setting=keep\n';
+  await writeFile(path.join(directory, 'server.properties'), original);
+  await writeFile(path.join(directory, 'permissions.json'), '[]\n');
+  await writeBedrockConfiguration(directory, previous, { preserveExisting: true });
+  assert.equal(await readFile(path.join(directory, 'server.properties'), 'utf8'), original);
+  await updateBedrockConfiguration(directory, previous, next);
+  const updated = await readFile(path.join(directory, 'server.properties'), 'utf8');
+  assert.match(updated, /^server-name=Renamed existing$/m);
+  assert.match(updated, /^online-mode=true$/m);
+  assert.match(updated, /^custom-setting=keep$/m);
+});

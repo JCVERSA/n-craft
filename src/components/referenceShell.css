@@ -1,0 +1,410 @@
+/* Reference shell and joined-surface patterns from ncrafto 444e0c6. */
+.live-panel-shell {
+  --bg-void: #0b0912; --portal-purple: #a78bfa; --bg-secondary: #15111f; --surface-primary: #1c1728; --surface-elevated: #241a35;
+  --surface-inset: #120e1b; --border-subtle: rgba(243,238,252,.10);
+  --radius-surface: 14px; --ease-settle: cubic-bezier(.2,0,0,1);
+  --ease-enter: cubic-bezier(0,0,.2,1); --ease-exit: cubic-bezier(.4,0,1,1);
+  --duration-fast: 140ms; --duration-standard: 180ms; --duration-view: 200ms;
+  --duration-expand: 220ms; --duration-context: 240ms;
+}
+.nc-page-title {
+  font-size: clamp(1.375rem, 1.8vw, 1.625rem);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--nether-text);
+  text-wrap: balance;
+}
+
+.nc-section-title {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--nether-text);
+}
+
+.nc-card-title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--nether-text);
+}
+
+.nc-description {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--nether-muted);
+}
+
+.nc-meta {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--nether-dim);
+}
+
+/* Single-elevation obsidian bevel surfaces & structural dividers */
+.nc-surface {
+  background: linear-gradient(180deg, rgba(36, 26, 53, 0.24) 0%, transparent 48%), var(--surface-primary);
+  border-radius: var(--radius-surface);
+  box-shadow:
+    inset 0 1px 0 rgba(243, 238, 252, 0.06),
+    0 10px 26px -14px rgba(5, 3, 12, 0.65);
+}
+
+.nc-surface--secondary {
+  background: linear-gradient(180deg, rgba(28, 23, 40, 0.35) 0%, transparent 52%), var(--bg-secondary);
+  border-radius: var(--radius-surface);
+  box-shadow: inset 0 1px 0 rgba(243, 238, 252, 0.045);
+}
+
+.nc-surface--elevated {
+  background: linear-gradient(180deg, rgba(167, 139, 250, 0.06) 0%, transparent 55%), var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-surface);
+  box-shadow:
+    inset 0 1px 0 rgba(243, 238, 252, 0.08),
+    0 14px 32px -14px rgba(4, 2, 10, 0.72);
+}
+
+.nc-interactive {
+  touch-action: manipulation;
+  transition: transform var(--duration-instant) var(--ease-settle), border-color var(--duration-fast) var(--ease-settle), background-color var(--duration-fast) var(--ease-settle), box-shadow var(--duration-fast) var(--ease-settle);
+}
+@media (hover: hover) and (pointer: fine) {
+  .nc-interactive:hover {
+    background-color: var(--surface-elevated);
+    box-shadow: inset 0 1px 0 rgba(167, 139, 250, 0.12);
+  }
+}
+.nc-interactive:active {
+  transform: scale(0.992);
+}
+
+.nc-divider {
+  border-top: 1px solid var(--border-hairline);
+}
+
+/* Reusable segmented control */
+.nc-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-hairline);
+}
+
+.nc-segmented__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--nether-dim);
+  touch-action: manipulation;
+  transition: color var(--duration-fast) var(--ease-settle), background-color var(--duration-fast) var(--ease-settle), transform var(--duration-instant) var(--ease-settle);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nc-segmented__btn:hover:not(.is-active) {
+    color: var(--nether-text);
+  }
+}
+
+.nc-segmented__btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.nc-segmented__btn.is-active {
+  background-color: var(--surface-strong);
+  color: var(--nether-text);
+}
+
+/* Clean dense data tables */
+.nc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.nc-table th {
+  padding: 10px 14px;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nether-dim);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.nc-table td {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  color: var(--nether-muted);
+  vertical-align: middle;
+}
+
+.nc-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.nc-table tbody tr {
+  transition: background-color var(--duration-fast) var(--ease-settle);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nc-table tbody tr:hover {
+    background-color: rgba(36, 26, 53, 0.45);
+  }
+}
+
+/* =========================================================
+   NEBULA CRAFT — CONNECTED UI SYSTEM
+   Pattern 1: Seamless Connected Corners (Sidebar -> Page)
+   Pattern 2: Joined Surfaces (Two Subtle Tonal Levels)
+   Pattern 3: Connected Tabs & Selection Bridges
+   ========================================================= */
+
+.nc-sidebar-aside {
+  background-color: var(--bg-secondary);
+  box-shadow: inset -1px 0 0 rgba(243, 238, 252, 0.06);
+}
+
+.nc-no-scrollbar,
+.nc-sidebar-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.nc-no-scrollbar::-webkit-scrollbar,
+.nc-sidebar-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.nc-sidebar-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  border-radius: 12px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--nether-muted);
+  touch-action: manipulation;
+  transition: color var(--duration-standard) var(--ease-settle), background-color var(--duration-standard) var(--ease-settle);
+}
+
+.nc-sliding-indicator.is-animated {
+  transition:
+    transform var(--duration-context) var(--ease-settle),
+    width var(--duration-context) var(--ease-settle),
+    height var(--duration-context) var(--ease-settle),
+    opacity var(--duration-fast) var(--ease-settle);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nc-sidebar-link:not(.is-active):hover {
+    background-color: rgba(28, 23, 40, 0.78);
+    color: var(--nether-text);
+  }
+}
+
+.nc-sidebar-link.is-active {
+  z-index: 2;
+  color: var(--nether-text);
+  font-weight: 600;
+  background-color: var(--bg-void);
+  border-top-left-radius: 14px;
+  border-bottom-left-radius: 14px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+/* Mobile Connected UI — Floating Bento Bottom Sheet + Joined Status Strip */
+.nc-mobile-sheet {
+  background-color: var(--bg-secondary);
+  border: 1px solid rgba(243, 238, 252, 0.085);
+  box-shadow: 0 24px 56px rgba(4, 2, 10, 0.76);
+}
+
+.nc-bento-shell {
+  border-radius: 16px;
+  overflow: hidden;
+  background-color: var(--surface-primary);
+  border: 1px solid rgba(243, 238, 252, 0.075);
+}
+
+.nc-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background-color: rgba(243, 238, 252, 0.055);
+}
+
+.nc-bento-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 64px;
+  padding: 10px 8px;
+  background-color: var(--surface-primary);
+  color: var(--nether-muted);
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--duration-fast) var(--ease-settle),
+    color var(--duration-fast) var(--ease-settle);
+}
+
+.nc-bento-tile:active {
+  background-color: var(--surface-elevated);
+}
+
+.nc-bento-tile.is-active {
+  background-color: var(--bg-void);
+  color: var(--nether-text);
+  font-weight: 600;
+  box-shadow: inset 0 2px 0 var(--portal-purple);
+}
+
+.nc-bento-status-strip {
+  background-color: var(--surface-inset);
+  border-top: 1px solid rgba(167, 139, 250, 0.24);
+}
+
+/* Pattern 2 — Joined Surfaces with Two Subtle Tonal Levels */
+.nc-joined {
+  border-radius: var(--radius-surface);
+  transition: background-color var(--duration-fast) var(--ease-settle);
+}
+
+.nc-joined__header {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: var(--radius-surface);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--duration-fast) var(--ease-settle),
+    border-radius var(--duration-fast) var(--ease-settle);
+}
+
+.nc-joined.is-expanded .nc-joined__header {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.nc-joined__body {
+  padding: 16px 18px 18px;
+  border-top: 1px solid rgba(243, 238, 252, 0.045);
+  border-bottom-left-radius: var(--radius-surface);
+  border-bottom-right-radius: var(--radius-surface);
+}
+
+/* CSS Grid compositor-friendly expandable region (zero JS height polling) */
+.nc-grid-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--duration-expand) var(--ease-settle),
+    opacity var(--duration-fast) var(--ease-exit);
+}
+
+.nc-grid-collapse[data-expanded="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--duration-expand) var(--ease-enter),
+    opacity var(--duration-standard) var(--ease-enter);
+}
+
+.nc-grid-collapse[data-reduced="true"],
+.nc-grid-collapse[data-reduced="true"][data-expanded="true"] {
+  transition-duration: 80ms;
+}
+
+.nc-grid-collapse__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nc-grid-collapse[data-allow-overflow="true"][data-expanded="true"] > .nc-grid-collapse__inner {
+  overflow: visible;
+}
+
+.nc-joined--canvas .nc-joined__header {
+  background-color: var(--bg-secondary);
+  box-shadow: inset 0 1px 0 rgba(243, 238, 252, 0.045);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nc-joined--canvas .nc-joined__header:hover {
+    background-color: var(--surface-primary);
+    box-shadow: inset 0 1px 0 rgba(167, 139, 250, 0.12);
+  }
+}
+
+.nc-joined--canvas.is-expanded .nc-joined__header {
+  background-color: var(--surface-primary);
+}
+
+.nc-joined--canvas .nc-joined__body {
+  background-color: var(--bg-secondary);
+}
+
+.nc-joined--nested {
+  border-radius: 12px;
+}
+
+.nc-joined--nested .nc-joined__header {
+  padding: 11px 14px;
+  border-radius: 12px;
+  background-color: var(--surface-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nc-joined--nested .nc-joined__header:hover {
+    background-color: var(--surface-elevated);
+  }
+}
+
+.nc-joined--nested.is-expanded .nc-joined__header {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  background-color: var(--surface-elevated);
+}
+
+.nc-joined--nested .nc-joined__body {
+  padding: 14px;
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+  background-color: var(--surface-inset);
+}
+
+
+/* Portaled mobile dialogs sit outside .live-panel-shell. */
+.ncraft-modal .nc-bento-shell { --bg-void: #0b0912; --portal-purple: #a78bfa; --bg-secondary: #15111f; --surface-inset: #120e1b; }
+.live-mobile-group-title { padding: 8px 12px; background: #15111f; color: #8d83a6; font-size: 11px; border-block: 1px solid rgba(255,255,255,.055); }

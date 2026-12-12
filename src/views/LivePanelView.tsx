@@ -121,6 +121,7 @@ export function LivePanelView() {
   const [loginError, setLoginError] = useState('');
   const [showToken, setShowToken] = useState(false);
   const [status, setStatus] = useState<StatusResponse | null>(null);
+  const statusRequestRef = useRef(0);
   const [metricHistory, setMetricHistory] = useState<BedrockMetricSample[]>(() => loadMetricHistory(getMetricStorage()));
   const reduceMotion = Boolean(useReducedMotion());
   const [panelToasts, setPanelToasts] = useState<PanelToast[]>([]);
@@ -173,6 +174,10 @@ export function LivePanelView() {
     tag: `client ${version.clientVersion}`,
   })), [versions]);
   const [worlds, setWorlds] = useState<ManagedWorld[]>([]);
+  const [worldsLoad, setWorldsLoad] = useState<'loading' | 'ready' | 'error'>('loading');
+  const worldRequestRef = useRef(0);
+  const initialWorldSelectionRef = useRef(false);
+  const initialImportVersionRef = useRef(false);
   const [packWorldId, setPackWorldId] = useState('');
   const [worldPacks, setWorldPacks] = useState<ManagedBedrockPack[]>([]);
   const [worldPackLoading, setWorldPackLoading] = useState(false);
@@ -193,6 +198,8 @@ export function LivePanelView() {
   const configTouchedRef = useRef(false);
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState('');
+  const [statusReadError, setStatusReadError] = useState('');
+  const [catalogReadError, setCatalogReadError] = useState('');
   const [chatbotBusy, setChatbotBusy] = useState(false);
   const [chatbotFeedback, setChatbotFeedback] = useState('');
   const [busyAction, setBusyAction] = useState<'deploy' | 'save-config' | 'start' | 'stop' | 'playit' | 'portwarp' | 'logout' | null>(null);
@@ -208,7 +215,12 @@ export function LivePanelView() {
   const clearPrivatePanelData = useCallback(() => {
     dialogs.dismissAll();
     setStatus(null);
+    statusRequestRef.current += 1;
     setWorlds([]);
+    setWorldsLoad('loading');
+    worldRequestRef.current += 1;
+    initialWorldSelectionRef.current = false;
+    initialImportVersionRef.current = false;
     setVersions([]);
     setWorldPacks([]);
     setWorldPackLoading(false);
@@ -235,6 +247,8 @@ export function LivePanelView() {
     setFormError('');
     setWorldManagerError('');
     setNotice('');
+    setStatusReadError('');
+    setCatalogReadError('');
     setPanelToasts([]);
     setConfiguration(defaultConfiguration);
     configTouchedRef.current = false;
@@ -300,15 +314,25 @@ export function LivePanelView() {
   );
 
   const refreshWorlds = useCallback(async () => {
+    const requestId = ++worldRequestRef.current;
+    const isCurrentSession = captureSessionGuard();
     try {
       const result = await apiRequest('/api/server/worlds', { parse: parseWorldList });
+      if (!isCurrentSession()) throw new ApiError('Réponse d’une session précédente ignorée.', 0, 'aborted');
+      if (requestId !== worldRequestRef.current) return [];
       setWorlds(result.worlds);
+      setWorldsLoad('ready');
+      setWorldManagerError('');
       return result.worlds;
     } catch (error) {
-      // Do not let a caller continue with an old privileged payload after a
-      // logout or role change merely because a refresh was cancelled.
+      // Do not let callers continue with old privileged payloads after a role change.
       if (isInterruptedRequest(error)) throw error;
-      setWorldManagerError((error as Error).message);
+      if (!isCurrentSession()) throw new ApiError('Réponse d’une session précédente ignorée.', 0, 'aborted');
+      if (requestId === worldRequestRef.current) {
+        setWorlds([]);
+        setWorldsLoad('error');
+        setWorldManagerError((error as Error).message);
+      }
       return [];
     }
   }, []);
@@ -318,18 +342,26 @@ export function LivePanelView() {
   ), []);
 
   const refreshStatus = useCallback(async (forceConfiguration = false) => {
+    const requestId = ++statusRequestRef.current;
+    const isCurrentSession = captureSessionGuard();
     try {
       const next = await apiRequest('/api/server/status', { parse: parseStatusResponse });
+      // A slow poll must not replace a newer manual/post-operation refresh.
+      if (!isCurrentSession()) throw new ApiError('Réponse d’une session précédente ignorée.', 0, 'aborted');
+      if (requestId !== statusRequestRef.current) return;
       applyStatus(next);
+      setStatusReadError('');
       const nextActiveConfig = next.state.activeConfig;
       if (nextActiveConfig && (!configTouchedRef.current || forceConfiguration)) {
         applyConfigurationIfChanged(nextActiveConfig);
       }
     } catch (error) {
       if (isInterruptedRequest(error)) throw error;
+      if (!isCurrentSession()) throw new ApiError('Réponse d’une session précédente ignorée.', 0, 'aborted');
+      if (requestId !== statusRequestRef.current) return;
       // Do not keep presenting stale server/tunnel state as live on failure.
       setStatus(null);
-      setNotice((error as Error).message);
+      setStatusReadError((error as Error).message);
     }
   }, [applyConfigurationIfChanged, applyStatus]);
 
@@ -423,8 +455,31 @@ export function LivePanelView() {
   useEffect(() => {
     if (!authenticated) return;
     let cancelled = false;
-    let initialFetchStarted = false;
+    let statusPollPending = false;
+    let catalogLoaded = false;
+    let catalogPending = false;
     let interval: number | undefined;
+    const refreshCatalog = async () => {
+      if (cancelled || catalogLoaded || catalogPending) return;
+      catalogPending = true;
+      const isCurrentSession = captureSessionGuard();
+      try {
+        const catalog = await apiRequest('/api/server/versions', { parse: parseVersionList });
+        if (!cancelled && isCurrentSession()) {
+          catalogLoaded = true;
+          setVersions(catalog.versions);
+          setCatalogReadError('');
+        }
+      } catch (error) {
+        if (!cancelled && isCurrentSession() && !isInterruptedRequest(error)) setCatalogReadError('Catalogue des versions indisponible.');
+      } finally { catalogPending = false; }
+    };
+    const pollStatus = async () => {
+      if (statusPollPending) return;
+      statusPollPending = true;
+      try { await refreshStatus(); } catch { /* session changes are handled by the client */ }
+      finally { statusPollPending = false; }
+    };
     const stopPolling = () => {
       if (interval === undefined) return;
       window.clearInterval(interval);
@@ -432,36 +487,20 @@ export function LivePanelView() {
     };
     const startPolling = () => {
       if (document.visibilityState !== 'visible' || interval !== undefined) return;
-      if (!initialFetchStarted) {
-        initialFetchStarted = true;
-        void Promise.all([
-          apiRequest('/api/server/versions', { parse: parseVersionList }),
-          apiRequest('/api/server/status', { parse: parseStatusResponse }),
-          apiRequest('/api/server/worlds', { parse: parseWorldList }),
-        ]).then(([catalog, nextStatus, worldResult]) => {
-          if (cancelled) return;
-          setVersions(catalog.versions);
-          applyStatus(nextStatus);
-          setWorlds(worldResult.worlds);
-          const currentConfig = nextStatus.state.activeConfig;
-          const currentActiveWorld = currentConfig
-            ? worldResult.worlds.find((world) => world.version === currentConfig.version && world.folder === currentConfig.levelName)
-            : undefined;
-          if (currentConfig && !configTouchedRef.current) {
-            applyConfigurationIfChanged(currentConfig);
-            setSelectedWorldId(currentActiveWorld?.id ?? null);
-            setNewWorldName('Nouveau monde');
-            configTouchedRef.current = false;
-          }
-          setWorldImportVersion(currentConfig?.version ?? catalog.versions[0]?.version ?? '');
-        }).catch((error) => {
-          if (cancelled) return;
-          if (!(error instanceof ApiError && (error.status === 401 || error.kind === 'aborted'))) setNotice((error as Error).message);
-        });
-      } else {
-        void refreshStatus().catch(() => undefined);
-      }
-      interval = window.setInterval(() => { void refreshStatus().catch(() => undefined); }, 2500);
+      // Reads are independent: a failing catalog or world list cannot hide a
+      // healthy status response, nor can a slow old status replace a newer poll.
+      void refreshCatalog();
+      void pollStatus();
+      void refreshWorlds().catch(() => undefined);
+      let ticks = 0;
+      interval = window.setInterval(() => {
+        void pollStatus();
+        ticks += 1;
+        if (ticks % 12 === 0) {
+          void refreshCatalog();
+          void refreshWorlds().catch(() => undefined);
+        }
+      }, 2500);
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') startPolling();
@@ -474,7 +513,7 @@ export function LivePanelView() {
       stopPolling();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [authenticated, panelRole, authStatus?.username, applyConfigurationIfChanged, applyStatus, refreshStatus]);
+  }, [authenticated, panelRole, authStatus?.username, refreshStatus, refreshWorlds]);
 
   useEffect(() => {
     if (!authenticated || activeSection !== 'console') return undefined;
@@ -601,6 +640,23 @@ export function LivePanelView() {
     const viewport = logViewportRef.current;
     if (viewport && preferences.autoScrollConsole) viewport.scrollTop = viewport.scrollHeight;
   }, [consoleLogs, activeSection, preferences.autoScrollConsole]);
+
+  useEffect(() => {
+    if (!authenticated || initialWorldSelectionRef.current || worldsLoad !== 'ready' || !status) return;
+    initialWorldSelectionRef.current = true;
+    const currentConfig = status.state.activeConfig;
+    if (currentConfig && !configTouchedRef.current) {
+      const currentWorld = worlds.find((world) => world.version === currentConfig.version && world.folder === currentConfig.levelName);
+      setSelectedWorldId(currentWorld?.id ?? null);
+      setNewWorldName('Nouveau monde');
+    }
+  }, [authenticated, status, worlds, worldsLoad]);
+
+  useEffect(() => {
+    if (!authenticated || !status || initialImportVersionRef.current) return;
+    const version = status.state.activeConfig?.version ?? versions[0]?.version;
+    if (version) { initialImportVersionRef.current = true; setWorldImportVersion(version); }
+  }, [authenticated, status?.state.activeConfig?.version, versions]);
 
   useEffect(() => {
     if (versions.length > 0 && !configuration.version && !status?.state.activeConfig) {
@@ -1379,10 +1435,11 @@ export function LivePanelView() {
   const versionEntry = activeConfig?.version
     ? versions.find((version) => version.version === activeConfig.version)
     : undefined;
-  const currentServerStatus = server?.status ?? 'unknown';
   const tunnelStatus = activeTunnel?.status ?? 'unknown';
+  const visibleError = formError || statusReadError || catalogReadError;
   const bedrockMayBeRunning = server?.status === 'running' || (server?.status === 'failed' && server.pid !== null);
-  const startDisabled = !canOperate || isPipelineBusy || !activeConfig || !system?.bedrockBinary.ok || bedrockMayBeRunning || busyAction === 'stop';
+  const serverInTransition = server?.status === 'starting' || server?.status === 'stopping';
+  const startDisabled = !canOperate || isPipelineBusy || !activeConfig || !system?.bedrockBinary.ok || bedrockMayBeRunning || serverInTransition || busyAction === 'stop';
   const stopDisabled = !canOperate || isPipelineBusy || busyAction === 'stop' || !bedrockMayBeRunning;
   const chatbot = status?.chatbot;
   const chatbotPillStatus = !chatbot ? 'unknown' : chatbot.status === 'online' ? 'running'
@@ -1418,6 +1475,7 @@ export function LivePanelView() {
         setPreferences={setPreferences}
         startDisabled={startDisabled}
         stopDisabled={stopDisabled}
+        stopActionVisible={bedrockMayBeRunning}
         logoutBusy={busyAction === 'logout'}
         onStart={() => { void handleStart(); }}
         onStop={() => { void handleStop(); }}
@@ -1427,19 +1485,19 @@ export function LivePanelView() {
       >
       <div id="main-content" tabIndex={-1} className="ncraft-main">
         <AnimatePresence initial={false}>
-          {(notice || formError) && (
+          {(notice || visibleError) && (
             <motion.div
-              key={formError ? 'error' : 'notice'}
-              role={formError ? 'alert' : 'status'}
-              aria-live={formError ? 'assertive' : 'polite'}
-              className={`nether-banner ${formError ? 'nether-banner--danger' : 'nether-banner--success'}`}
+              key={visibleError ? 'error' : 'notice'}
+              role={visibleError ? 'alert' : 'status'}
+              aria-live={visibleError ? 'assertive' : 'polite'}
+              className={`nether-banner ${visibleError ? 'nether-banner--danger' : 'nether-banner--success'}`}
               initial={reduceMotion ? false : { opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reduceMotion ? undefined : { opacity: 0, y: -8 }}
             >
-              {formError ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}
-              <span>{formError || notice}</span>
-              <button type="button" onClick={() => { setNotice(''); setFormError(''); }} aria-label="Fermer le message"><X size={17} /></button>
+              {visibleError ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}
+              <span>{visibleError || notice}</span>
+              <button type="button" onClick={() => { setNotice(''); setFormError(''); setStatusReadError(''); setCatalogReadError(''); }} aria-label="Fermer le message"><X size={17} /></button>
             </motion.div>
           )}
         </AnimatePresence>
@@ -1454,9 +1512,15 @@ export function LivePanelView() {
         >
           {activeSection === 'overview' && (
             <OverviewPanel
+              key={`${authStatus?.username ?? ''}:${panelRole ?? ''}`}
+              worlds={worlds}
+              worldsReady={worldsLoad === 'ready'}
+              monitoring={status?.monitoring}
+              system={status?.system}
+              snapshots={status?.snapshots}
+              canAdmin={canAdmin}
               reduceMotion={reduceMotion}
               animatePanelEntry={animatePanelEntry}
-              currentServerStatus={currentServerStatus}
               isPipelineBusy={isPipelineBusy}
               activeConfig={activeConfig}
               activeWorld={activeWorld}
@@ -1557,6 +1621,7 @@ export function LivePanelView() {
                 versionsAvailable={versions.length > 0}
                 isValidImportVersion={versions.some((version) => version.version === worldImportVersion)}
                 worlds={worlds}
+                worldsLoad={worldsLoad}
                 activeWorld={activeWorld}
                 startDisabled={startDisabled}
                 worldManagerError={worldManagerError}
@@ -1661,6 +1726,7 @@ export function LivePanelView() {
                 role={panelRole}
                 authStatus={authStatus}
                 worlds={worlds}
+                worldsLoad={worldsLoad}
                 state={status?.state ?? null}
                 system={status?.system ?? null}
                 snapshots={status?.snapshots ?? null}

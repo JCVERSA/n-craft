@@ -6,7 +6,7 @@ import {
 import { useDialogs } from '../components/DialogProvider.tsx';
 import { NetherCard } from '../components/NetherCard.tsx';
 import { apiRequest as request, captureSessionGuard, isInterruptedRequest } from '../api/client.ts';
-import { parsePlayerList } from '../api/contracts.ts';
+import { parseAuditList, parsePlayerList } from '../api/contracts.ts';
 import { createPanelUser as createPanelAccount, deletePanelUser as deletePanelAccount, listPanelUsers, updatePanelUserRole } from '../api/auth.ts';
 import { permissionsForSession } from '../api/permissions.ts';
 import type {
@@ -20,6 +20,7 @@ interface OperationsViewProps {
   role: PanelRole | null;
   authStatus: AuthStatus | null;
   worlds: ManagedWorld[];
+  worldsLoad: 'loading' | 'ready' | 'error';
   state: PersistentPanelState | null;
   system: SystemPreflight | null;
   snapshots: SnapshotManagerSnapshot | null;
@@ -54,15 +55,18 @@ const EMPTY_MONITORING: MonitoringSettings = {
 };
 
 export function OperationsView({
-  role, authStatus, worlds, state, system, snapshots, recovery, monitoring, refreshStatus, onNotify,
+  role, authStatus, worlds, worldsLoad, state, system, snapshots, recovery, monitoring, refreshStatus, onNotify,
 }: OperationsViewProps) {
   const dialogs = useDialogs();
   const { canAdmin, canOperate, isOwner } = permissionsForSession(authStatus);
   const [players, setPlayers] = useState<ManagedPlayer[]>([]);
+  const [rosterLoad, setRosterLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [adminXuids, setAdminXuids] = useState<string[]>([]);
   const [adminDraft, setAdminDraft] = useState('');
   const [users, setUsers] = useState<PanelUserSummary[]>([]);
+  const [usersLoad, setUsersLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [auditLoad, setAuditLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [selectedWorldId, setSelectedWorldId] = useState('');
   const [recoveryDraft, setRecoveryDraft] = useState<RecoverySettings>(EMPTY_RECOVERY);
   const [monitoringDraft, setMonitoringDraft] = useState<MonitoringSettings>(EMPTY_MONITORING);
@@ -112,17 +116,30 @@ export function OperationsView({
   }, [state?.activeConfig?.version, state?.activeConfig?.levelName, state?.activeConfig?.adminXuids]);
 
   const refreshRoster = useCallback(async () => {
-    const result = await request('/api/server/players', { parse: parsePlayerList });
-    setPlayers(result.players);
-    setAdminXuids(result.admins);
-    setAdminDraft(result.admins.join('\n'));
+    try {
+      const result = await request('/api/server/players', { parse: parsePlayerList });
+      setPlayers(result.players);
+      setAdminXuids(result.admins);
+      setAdminDraft(result.admins.join('\n'));
+      setRosterLoad('ready');
+    } catch (error) {
+      if (!isInterruptedRequest(error)) { setPlayers([]); setAdminXuids([]); setAdminDraft(''); setRosterLoad('error'); }
+      throw error;
+    }
   }, []);
   const refreshAudit = useCallback(async () => {
-    const result = await request<{ events: AuditEvent[] }>('/api/server/audit?limit=80');
-    setAuditEvents(result.events);
+    try {
+      const result = await request('/api/server/audit?limit=80', { parse: parseAuditList });
+      setAuditEvents(result.events);
+      setAuditLoad('ready');
+    } catch (error) {
+      if (!isInterruptedRequest(error)) { setAuditEvents([]); setAuditLoad('error'); }
+      throw error;
+    }
   }, []);
   const refreshUsers = useCallback(async () => {
-    setUsers(await listPanelUsers());
+    try { setUsers(await listPanelUsers()); setUsersLoad('ready'); }
+    catch (error) { if (!isInterruptedRequest(error)) { setUsers([]); setUsersLoad('error'); } throw error; }
   }, []);
 
   useEffect(() => {
@@ -145,6 +162,7 @@ export function OperationsView({
 
   const runProbe = async (source: 'local' | 'tunnel') => {
     setProbeBusy(source);
+    if (source === 'local') setLocalProbe(null); else setTunnelProbe(null);
     try {
       const result = await request<NetworkProbeResult>(`/api/server/network-check?source=${source}`);
       if (source === 'local') setLocalProbe(result);
@@ -321,7 +339,7 @@ export function OperationsView({
       </header>
 
       <div className="operations-grid">
-        <NetherCard title="Snapshots des mondes" eyebrow="SAUVEGARDE ET RESTAURATION" icon={HardDrive} accent="moss" className="operations-card operations-card--wide" action={<span className="world-manager-count">{snapshots?.snapshots.length ?? 0} archive{snapshots?.snapshots.length === 1 ? '' : 's'}</span>}>
+        <NetherCard title="Snapshots des mondes" eyebrow="SAUVEGARDE ET RESTAURATION" icon={HardDrive} accent="moss" className="operations-card operations-card--wide" action={<span className="world-manager-count">{snapshots ? `${snapshots.snapshots.length} archive${snapshots.snapshots.length === 1 ? '' : 's'}` : 'Indisponible'}</span>}>
           <div className="operations-note">
             <ShieldCheck size={16} />
             <span>En ligne : Nebula envoie <code>save hold</code>, répète <code>save query</code> et tente toujours <code>save resume</code>. Les snapshots sont des archives .mcworld restaurables.</span>
@@ -344,8 +362,8 @@ export function OperationsView({
                 {busy === 'snapshot-create' ? <Loader2 className="spin-soft" size={16} /> : <Save size={16} />} Créer un snapshot
               </button>
             </div>
-          ) : <div className="empty-state"><HardDrive size={23} /><strong>Aucun monde prêt</strong><span>Déploie ou importe un monde avant de créer des snapshots.</span></div>}
-          {selectedWorld && worldSnapshots.length > 0 ? (
+          ) : <div className="empty-state"><HardDrive size={23} /><strong>{worldsLoad === 'ready' ? 'Aucun monde prêt' : worldsLoad === 'loading' ? 'Chargement des mondes…' : 'Liste des mondes indisponible'}</strong><span>{worldsLoad === 'ready' ? 'Déploie ou importe un monde avant de créer des snapshots.' : 'Actualise la liste des mondes.'}</span></div>}
+          {!snapshots ? <p className="operations-muted">Snapshots indisponibles.</p> : selectedWorld && worldSnapshots.length > 0 ? (
             <div className="operations-snapshot-list" aria-label={`Snapshots de ${selectedWorld.name}`}>
               {worldSnapshots.map((snapshot) => (
                 <article className="operations-snapshot-row" key={snapshot.id}>
@@ -365,7 +383,7 @@ export function OperationsView({
               ))}
             </div>
           ) : selectedWorld ? <p className="operations-muted">Aucun snapshot enregistré pour ce monde.</p> : null}
-          {canAdmin && (
+          {canAdmin && snapshots && (
             <form className="operations-settings-form" onSubmit={(event) => void saveSnapshotSettings(event)}>
               <h3>Planification et rétention</h3>
               <label className="operations-check"><input type="checkbox" checked={snapshotsEnabled} onChange={(event) => setSnapshotsEnabled(event.target.checked)} />Snapshots automatiques activés</label>
@@ -400,10 +418,10 @@ export function OperationsView({
         </NetherCard>
 
         <NetherCard title="Reprise automatique" eyebrow="RÉSILIENCE BEDROCK" icon={RotateCcw} accent="magma">
-          <div className="operations-status-row"><span>État : <strong>{recovery?.phase ?? '—'}</strong></span><span>Tentatives : <strong>{recovery?.attempts ?? 0}/{recovery?.settings.maxAttempts ?? 5}</strong></span></div>
-          <p className="operations-muted">Prochaine tentative : {humanDate(recovery?.nextAttemptAt)} · {recovery?.lastError ?? 'aucune erreur récente'}</p>
+          <div className="operations-status-row"><span>État : <strong>{recovery?.phase ?? '—'}</strong></span><span>Tentatives : <strong>{recovery ? `${recovery.attempts}/${recovery.settings.maxAttempts}` : '—'}</strong></span></div>
+          <p className="operations-muted">Prochaine tentative : {humanDate(recovery?.nextAttemptAt)} · {recovery ? recovery.lastError ?? 'aucune erreur récente' : 'état indisponible'}</p>
           {recovery?.startupPending && <p className="nether-callout nether-callout--warning"><Clock3 size={15} />Démarrage après redémarrage du panneau en attente.</p>}
-          {canAdmin ? (
+          {canAdmin && recovery ? (
             <form className="operations-settings-form" onSubmit={(event) => void saveRecoverySettings(event)}>
               <label className="operations-check"><input type="checkbox" checked={recoveryDraft.restartAfterCrash} onChange={(event) => setRecoveryDraft((current) => ({ ...current, restartAfterCrash: event.target.checked }))} />Redémarrer après un crash inattendu</label>
               <label className="operations-check"><input type="checkbox" checked={recoveryDraft.startAfterPanelRestart} onChange={(event) => setRecoveryDraft((current) => ({ ...current, startAfterPanelRestart: event.target.checked }))} />Redémarrer si le panneau / conteneur redémarre</label>
@@ -414,17 +432,17 @@ export function OperationsView({
               <p className="operations-muted">Le délai double à chaque essai (plafond 5 minutes). Le compteur revient à zéro après 10 minutes stables.</p>
               <button type="submit" className="nether-btn nether-btn--quiet" disabled={busy !== null}><Save size={15} /> Enregistrer la reprise</button>
             </form>
-          ) : <p className="operations-muted">Seul un admin peut modifier la politique de reprise.</p>}
+          ) : <p className="operations-muted">{canAdmin ? 'Réglages de reprise indisponibles.' : 'Seul un admin peut modifier la politique de reprise.'}</p>}
         </NetherCard>
 
         <NetherCard title="Métriques et alertes" eyebrow="SEUILS CONFIGURABLES" icon={Activity} accent="soul">
-          {monitoring?.alerts.length ? (
+          {!monitoring ? <p className="operations-muted">Alertes indisponibles.</p> : monitoring.alerts.length ? (
             <div className="operations-alert-list" aria-live="polite">
               {monitoring.alerts.map((alert) => <div key={alert.id} className={`operations-alert operations-alert--${alert.severity}`}><AlertTriangle size={16} /><div><strong>{alert.title}</strong><span>{alert.detail}</span><small>Depuis {humanDate(alert.since)}</small></div></div>)}
             </div>
           ) : <div className="operations-clear-state"><CheckCircle2 size={16} />Aucune alerte active.</div>}
           <p className="operations-muted">Dernier échantillon {humanDate(monitoring?.samples.at(-1)?.timestamp)} · CPU BDS {monitoring?.samples.at(-1)?.cpuPercent === null || monitoring?.samples.at(-1)?.cpuPercent === undefined ? '—' : `${monitoring.samples.at(-1)?.cpuPercent?.toFixed(0)} %`} · mémoire {humanBytes(monitoring?.samples.at(-1)?.memoryBytes)} · disque DATA {humanBytes(system?.dataDiskFreeBytes)} / serveur {humanBytes(system?.serverDiskFreeBytes)}.</p>
-          {canAdmin ? (
+          {canAdmin && monitoring ? (
             <form className="operations-settings-form" onSubmit={(event) => void saveMonitoringSettings(event)}>
               <div className="operations-form-grid">
                 <label className="nether-field"><span>Alerter sous (Go libres)</span><input className="nether-input" type="number" min={0.0625} max={1024} step={0.0625} value={Number((monitoringDraft.lowDiskBytes / 1024 ** 3).toFixed(4))} onChange={(event) => setMonitoringDraft((current) => ({ ...current, lowDiskBytes: Math.round(Number(event.target.value) * 1024 ** 3) }))} /></label>
@@ -433,13 +451,13 @@ export function OperationsView({
               </div>
               <button type="submit" className="nether-btn nether-btn--quiet" disabled={busy !== null}><Save size={15} /> Enregistrer les seuils</button>
             </form>
-          ) : <p className="operations-muted">Seul un admin peut modifier les seuils d’alerte.</p>}
+          ) : <p className="operations-muted">{canAdmin ? 'Seuils d’alerte indisponibles.' : 'Seul un admin peut modifier les seuils d’alerte.'}</p>}
         </NetherCard>
 
         <NetherCard title="Joueurs et administrateurs Bedrock" eyebrow="ROSTER OBSERVÉ · permissions.json" icon={Users} accent="portal">
-          <p className="operations-muted">Le roster est reconstruit à partir des connexions vues dans la console. Les administrateurs sont enregistrés par XUID; un changement nécessite un redémarrage Bedrock.</p>
+          <p className="operations-muted">Le roster est reconstruit à partir des connexions vues dans la console et peut être incomplet. Le ping individuel est indisponible. Les administrateurs sont enregistrés par XUID; un changement nécessite un redémarrage Bedrock.</p>
           <div className="operations-player-list">
-            {players.length === 0 ? <div className="operations-clear-state"><Users size={16} />Aucun joueur observé pour l’instant.</div> : players.slice(0, 30).map((player) => (
+            {rosterLoad !== 'ready' ? <p className="operations-muted" role="status">{rosterLoad === 'loading' ? 'Chargement du roster…' : 'Roster des joueurs indisponible.'}</p> : players.length === 0 ? <div className="operations-clear-state"><Users size={16} />Aucun joueur observé pour l’instant.</div> : players.slice(0, 30).map((player) => (
               <div className="operations-player-row" key={player.id}>
                 <span className={`operations-player-dot ${player.online ? 'is-online' : ''}`} aria-hidden="true" />
                 <div><strong>{player.name}</strong><span>{canAdmin ? player.xuid ? `XUID ${player.xuid}` : 'XUID non fourni par le journal' : 'XUID réservé aux administrateurs'}</span></div>
@@ -448,7 +466,7 @@ export function OperationsView({
               </div>
             ))}
           </div>
-          {canAdmin && (
+          {canAdmin && rosterLoad === 'ready' && (
             <form className="operations-settings-form" onSubmit={(event) => void saveAdmins(event)}>
               <label className="nether-field" htmlFor="bedrock-admin-xuids"><span>XUID administrateur (1 à 3 valeurs, une par ligne)</span><textarea id="bedrock-admin-xuids" className="nether-input operations-textarea" rows={3} maxLength={70} value={adminDraft} onChange={(event) => setAdminDraft(event.target.value)} aria-describedby="bedrock-admin-help" /></label>
               <small id="bedrock-admin-help" className="operations-muted">Les gamertags ne sont pas convertis ou recherchés. Le convertisseur XUID local est dans Déploiement.</small>
@@ -469,7 +487,7 @@ export function OperationsView({
                 <button className="nether-btn nether-btn--primary" type="submit" disabled={busy !== null}><UserPlus size={15} /> Créer le compte</button>
               </form>
               <div className="operations-user-list">
-                {users.length === 0 ? <p className="operations-muted">Aucun compte secondaire. Le jeton propriétaire reste actif.</p> : users.map((user) => (
+                {usersLoad !== 'ready' ? <p className="operations-muted">{usersLoad === 'loading' ? 'Chargement des comptes…' : 'Liste des comptes indisponible.'}</p> : users.length === 0 ? <p className="operations-muted">Aucun compte secondaire. Le jeton propriétaire reste actif.</p> : users.map((user) => (
                   <div className="operations-user-row" key={user.id}>
                     <div><strong>{user.username}</strong><small>{user.role} · créé {humanDate(user.createdAt)}</small></div>
                     <select aria-label={`Rôle de ${user.username}`} className="nether-input operations-role-select" value={user.role} disabled={busy !== null} onChange={(event) => void changePanelUserRole(user, event.target.value as Exclude<PanelRole, 'owner'>)}><option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select>
@@ -488,7 +506,7 @@ export function OperationsView({
           </div>
           {canAdmin && <div className="operations-audit-list" aria-label="Journal des activités">
             <h3>Activité récente <button type="button" className="nether-btn nether-btn--quiet nether-btn--tiny" disabled={busy !== null} onClick={() => void run('audit-refresh', refreshAudit)}><RefreshCw size={14} /> Actualiser</button></h3>
-            {auditEvents.length === 0 ? <p className="operations-muted">Aucune activité enregistrée.</p> : auditEvents.slice(0, 30).map((event) => (
+            {auditLoad !== 'ready' ? <p className="operations-muted">{auditLoad === 'loading' ? 'Chargement du journal…' : 'Journal d’activité indisponible.'}</p> : auditEvents.length === 0 ? <p className="operations-muted">Aucune activité enregistrée.</p> : auditEvents.slice(0, 30).map((event) => (
               <div className="operations-audit-row" key={event.id}><time dateTime={event.timestamp}>{humanDate(event.timestamp)}</time><strong>{event.actor} <small>{event.role}</small></strong><span>{event.action}</span><p>{event.detail}</p></div>
             ))}
           </div>}
@@ -505,7 +523,7 @@ function ProbeSummary({ result }: { result: NetworkProbeResult }) {
   return (
     <div className={`operations-probe-result ${positive ? 'is-good' : negative ? 'is-bad' : ''}`} role="status" aria-live="polite">
       {positive ? <CheckCircle2 size={16} /> : negative ? <XCircle size={16} /> : <AlertTriangle size={16} />}
-      <div><strong>{positive ? `Joignable · ${result.latencyMs} ms` : result.status === 'unconfigured' ? 'Adresse indisponible' : result.status === 'server-stopped' ? 'Serveur arrêté' : 'Aucune réponse'}</strong><span>{result.target ?? '—'} · {result.message}</span>{result.serverName && <small>{result.serverName}</small>}</div>
+      <div><strong>{positive ? `Joignable · ${result.latencyMs} ms` : result.status === 'unconfigured' ? 'Adresse indisponible' : result.status === 'server-stopped' ? 'Serveur arrêté' : 'Aucune réponse'}</strong><span>{result.target ?? '—'} · {result.message}</span><small>Mesuré {humanDate(result.checkedAt)}{result.serverName ? ` · ${result.serverName}` : ''}</small></div>
     </div>
   );
 }

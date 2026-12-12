@@ -70,7 +70,7 @@ try {
     await page.locator('.live-profile').waitFor({ state: 'visible', timeout: 30_000 });
   }
   async function nav(page, name) {
-    await page.locator('.live-sidebar-nav').getByRole('button', { name, exact: true }).click();
+    await page.locator('[data-sidebar-nav]').getByRole('button', { name, exact: true }).click();
   }
   async function createUser(name, role) {
     await owner.getByLabel('Nom de compte', { exact: true }).fill(name);
@@ -83,6 +83,135 @@ try {
     await owner.getByLabel(`Rôle de ${name}`).waitFor({ state: 'visible' });
   }
   await login(owner);
+  // The overview reads the real isolated server, not the separate demo entry.
+  await owner.locator('.nc-identity-deck h1').getByText('Browser Fixture', { exact: true }).waitFor({ timeout: 30_000 });
+  const realStatus = await owner.evaluate(async () => (await fetch('/api/server/status', { cache: 'no-store' })).json());
+  assert.equal(realStatus.state.activeConfig.serverName, 'Browser Fixture');
+  assert.equal(realStatus.state.server.status, 'stopped');
+  await owner.getByLabel('Alertes et snapshots récents').getByText('Aucun snapshot enregistré.').waitFor();
+  await owner.getByLabel('Activité récente').getByText('panel-login', { exact: true }).first().waitFor();
+  await owner.getByLabel('Statistiques du serveur').getByText('Non mesuré · test UDP dans Opérations').waitFor();
+  assert.ok(!(await owner.locator('#panel-overview').innerText()).match(/Online \(Sim|Simulated|simulé|simulation/i));
+  assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'desktop must not overflow horizontally');
+  console.log('PASS overview shows real status, audit, snapshots and explicit unavailable throughput');
+
+  // Exercise actual recovery/error states without changing any server data.
+  const degraded = await newPage();
+  await login(degraded);
+  await degraded.locator('.nc-identity-deck h1').getByText('Browser Fixture', { exact: true }).waitFor();
+  await degraded.route('**/api/server/status', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) }));
+  await degraded.locator('.nc-identity-deck h1').getByText('État du serveur indisponible', { exact: true }).waitFor({ timeout: 12_000 });
+  await degraded.getByLabel('Alertes et snapshots récents').getByText('Alertes indisponibles.').waitFor();
+  await degraded.getByLabel('Alertes et snapshots récents').getByText('Snapshots indisponibles.').waitFor();
+  await degraded.unroute('**/api/server/status');
+  await degraded.locator('.nc-identity-deck h1').getByText('Browser Fixture', { exact: true }).waitFor({ timeout: 12_000 });
+  await degraded.route('**/api/server/worlds', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) }));
+  await nav(degraded, 'Mondes');
+  await degraded.locator('.world-manager-card').getByRole('button', { name: 'Actualiser' }).click();
+  await degraded.getByText('Liste des mondes indisponible', { exact: true }).waitFor();
+  assert.ok(!(await degraded.locator('.world-manager-card').first().innerText()).includes('Aucune sauvegarde enregistrée'));
+  await degraded.unroute('**/api/server/worlds');
+  await degraded.locator('.world-manager-card').getByRole('button', { name: 'Actualiser' }).click();
+  await degraded.locator('.managed-world').first().waitFor({ timeout: 15_000 });
+  await degraded.close();
+  console.log('PASS unavailable status/world reads recover independently without invented empty values');
+
+  const catalog = await newPage();
+  await catalog.route('**/api/server/versions', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) }));
+  await login(catalog);
+  await catalog.locator('.nc-identity-deck h1').getByText('Browser Fixture', { exact: true }).waitFor();
+  await catalog.getByText('Catalogue des versions indisponible.', { exact: true }).waitFor();
+  await catalog.unroute('**/api/server/versions');
+  const recoveredCatalog = catalog.waitForResponse(response => response.url().endsWith('/api/server/versions') && response.status() === 200);
+  await catalog.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.visibilityState;
+  });
+  await recoveredCatalog;
+  await catalog.getByText('Catalogue des versions indisponible.', { exact: true }).waitFor({ state: 'hidden' });
+  await catalog.close();
+  console.log('PASS version catalog errors recover without hiding real server status');
+
+  // A delayed periodic status must not replace a newer explicit refresh.
+  // Names are altered only in this isolated browser fixture, never on the server.
+  const race = await newPage();
+  await login(race);
+  await race.locator('.nc-identity-deck h1').getByText('Browser Fixture', { exact: true }).waitFor();
+  let releaseStatus; let markStatusHeld; let markStatusDelivered;
+  const statusHeld = new Promise(resolve => { markStatusHeld = resolve; });
+  const statusDelivered = new Promise(resolve => { markStatusDelivered = resolve; });
+  const resumeStatus = new Promise(resolve => { releaseStatus = resolve; });
+  let firstStatus = true;
+  await race.route('**/api/server/status', async route => {
+    const old = firstStatus;
+    firstStatus = false;
+    try {
+      const response = await route.fetch();
+      const payload = await response.json();
+      assert.equal(response.status(), 200);
+      payload.state.activeConfig.serverName = old ? 'Ancien état du test' : 'État récent du test';
+      if (old) { markStatusHeld(); await resumeStatus; }
+      await route.fulfill({ response, body: JSON.stringify(payload) });
+      if (old) markStatusDelivered();
+    } catch (error) {
+      if (old) { markStatusHeld(error); markStatusDelivered(error); }
+      else throw error;
+    }
+  });
+  const heldStatus = await Promise.race([statusHeld, delay(12_000).then(() => new Error('Timed out waiting for old status'))]);
+  if (heldStatus instanceof Error) throw heldStatus;
+  await nav(race, 'Opérations');
+  await race.locator('.operations-view').getByRole('button', { name: 'Actualiser', exact: true }).first().click();
+  await nav(race, 'Vue générale');
+  await race.locator('.nc-identity-deck h1').getByText('État récent du test', { exact: true }).waitFor({ timeout: 12_000 });
+  await race.evaluate(() => {
+    window.oldStatusObserved = false;
+    new MutationObserver(() => {
+      if (document.querySelector('.nc-identity-deck h1')?.textContent?.includes('Ancien état du test')) window.oldStatusObserved = true;
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  releaseStatus();
+  const deliveredStatus = await Promise.race([statusDelivered, delay(5_000).then(() => new Error('Timed out delivering old status'))]);
+  if (deliveredStatus instanceof Error) throw deliveredStatus;
+  await delay(500);
+  assert.equal(await race.evaluate(() => window.oldStatusObserved), false, 'an old status must never overwrite a newer response');
+  assert.equal(await race.locator('.nc-identity-deck h1').innerText(), 'État récent du test');
+  await race.close();
+  console.log('PASS delayed status polling cannot overwrite a newer manual refresh');
+
+  const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', isMobile: true, hasTouch: true });
+  const mobile = await mobileContext.newPage();
+  mobile.on('pageerror', error => { errors.push(error.message); console.error('PAGEERROR', error.message); });
+  await mobile.goto(origin, { waitUntil: 'domcontentloaded' });
+  await mobile.locator('#panel-token').fill(TOKEN);
+  await mobile.getByRole('button', { name: 'Ouvrir le panneau' }).click();
+  await mobile.locator('.nc-identity-deck h1').getByText('Browser Fixture', { exact: true }).waitFor({ timeout: 30_000 });
+  assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'mobile overview must not overflow horizontally');
+  const mobileMenu = mobile.getByRole('button', { name: 'Ouvrir la navigation' });
+  await mobileMenu.click();
+  const mobileDialog = mobile.getByRole('dialog', { name: 'Navigation' });
+  await mobile.waitForFunction(() => document.activeElement?.closest('[role="dialog"]'));
+  await mobile.keyboard.press('Tab');
+  assert.ok(await mobile.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]'))), 'dialog keeps keyboard focus inside');
+  await mobile.keyboard.press('Escape');
+  await mobileDialog.waitFor({ state: 'hidden' });
+  await mobile.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Ouvrir la navigation');
+  await mobileMenu.click();
+  await mobileDialog.getByRole('button', { name: 'Mondes', exact: true }).click();
+  await mobile.locator('#panel-worlds').waitFor({ state: 'visible' });
+  assert.equal(await mobile.evaluate(() => location.hash), '#worlds');
+  assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'mobile worlds must not overflow horizontally');
+  await mobile.getByRole('tab', { name: 'Mondes', exact: true }).focus();
+  await mobile.keyboard.press('ArrowRight');
+  await mobile.locator('#panel-diagnostics').waitFor({ state: 'visible' });
+  assert.equal(await mobile.evaluate(() => location.hash), '#diagnostics');
+  assert.equal(await mobile.getByRole('tab', { name: 'Diagnostics', exact: true }).getAttribute('aria-selected'), 'true');
+  await mobileContext.close();
+  console.log('PASS responsive reference navigation, focus dialog and hash routing on mobile');
+
   await nav(owner, 'Opérations');
   await owner.getByLabel('Nom de compte', { exact: true }).waitFor({ state: 'visible' });
   await createUser('browser-operator', 'operator');
@@ -90,7 +219,11 @@ try {
   console.log('PASS owner login and named-account creation');
 
   const operator = await newPage();
+  let operatorAuditRequests = 0;
+  operator.on('request', request => { if (request.url().includes('/api/server/audit')) operatorAuditRequests++; });
   await login(operator, 'browser-operator', PASSWORD);
+  await operator.getByText('Activité réservée', { exact: true }).waitFor();
+  assert.equal(operatorAuditRequests, 0, 'operator overview must not request the admin-only audit API');
   await nav(operator, 'Déploiement');
   await operator.getByLabel('Nom du serveur', { exact: true }).waitFor({ state: 'visible' });
   await operator.waitForFunction(() => document.querySelector('input') && [...document.querySelectorAll('input')].some(x => x.value === 'Browser Fixture'), null, { timeout: 30_000 });
@@ -136,10 +269,43 @@ try {
   releaseWorlds();
   await delay(1000);
   assert.ok(!(await operator.content()).includes('Réponse d’une session précédente ignorée.'), 'a cancelled post-save refresh must not surface as a new-role form error');
+  await nav(operator, 'Mondes');
+  const viewerRefresh = operator.locator('.world-manager-card').getByRole('button', { name: 'Actualiser' });
+  await viewerRefresh.waitFor();
+  assert.equal(await viewerRefresh.isEnabled(), true, 'a viewer can refresh a read-only world list');
+  await viewerRefresh.click();
+  assert.ok(!(await operator.content()).includes(XUID), 'viewer must not receive or render XUIDs');
   await owner.getByLabel('Rôle de browser-operator').selectOption('operator');
   await operator.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await operator.locator('.live-profile small').getByText('operator', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
   console.log('PASS a cancelled post-save refresh does not leak an old-session error into the new role');
+
+  // An admin's in-flight overview audit must never reappear after demotion.
+  const auditPage = await newPage();
+  let releaseAudit; let markAuditHeld;
+  const auditHeld = new Promise(resolve => { markAuditHeld = resolve; });
+  const resumeAudit = new Promise(resolve => { releaseAudit = resolve; });
+  await auditPage.route('**/api/server/audit?limit=20', async route => {
+    try {
+      const response = await route.fetch(); const body = await response.text();
+      assert.equal(response.status(), 200); assert.ok(body.includes('panel-login'));
+      markAuditHeld(); await resumeAudit;
+      await route.fulfill({ response, body }).catch(() => undefined);
+    } catch (error) { markAuditHeld(error); }
+  });
+  await login(auditPage, 'browser-admin', PASSWORD);
+  const heldAudit = await Promise.race([auditHeld, delay(12_000).then(() => new Error('Timed out waiting for admin audit'))]);
+  if (heldAudit instanceof Error) throw heldAudit;
+  await owner.getByLabel('Rôle de browser-admin').selectOption('viewer');
+  await auditPage.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await auditPage.locator('.live-profile small').getByText('viewer', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  releaseAudit();
+  await auditPage.getByText('Activité réservée', { exact: true }).waitFor();
+  await delay(500);
+  assert.ok(!(await auditPage.content()).includes('panel-login'), 'late privileged audit must not populate a viewer overview or calendar');
+  await owner.getByLabel('Rôle de browser-admin').selectOption('admin');
+  await auditPage.close();
+  console.log('PASS late overview audit data is discarded on role demotion');
 
   // A 4403 role refresh may overlap a periodic/visibility refresh. If the
   // visibility response wins, the older socket refresh is intentionally
