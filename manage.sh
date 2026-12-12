@@ -29,6 +29,7 @@ CONFIG_FINGERPRINT=""
 PID_BLOCKED=0
 PID_STALE=""
 LIFECYCLE_LOCK=""
+MANAGER_LOCK=""
 
 if [[ -t 1 ]]; then
   C_GREEN=$'\033[1;32m'; C_RED=$'\033[1;31m'; C_YELLOW=$'\033[1;33m'; C_CYAN=$'\033[1;36m'; C_RESET=$'\033[0m'
@@ -109,6 +110,9 @@ require_repo() {
   [[ -d "$APP_DIR/.git" ]] || { fail "Le gestionnaire doit être exécuté depuis un clone Git de n-craft ($APP_DIR)."; return 1; }
   [[ -f "$APP_DIR/package.json" && -f "$ENV_HELPER" ]] || { fail "Fichiers de l’application ou du gestionnaire .env manquants."; return 1; }
   command -v node >/dev/null 2>&1 || { fail "Node.js est introuvable."; return 1; }
+  [[ ! -e "$APP_DIR/.ncraft-uninstall.lock" && ! -L "$APP_DIR/.ncraft-uninstall.lock" ]] || {
+    fail 'Une désinstallation est en cours ou son verrou doit être inspecté manuellement.'; return 1;
+  }
 }
 
 read_memory_limit_mb() {
@@ -188,7 +192,47 @@ release_lifecycle_lock() {
   fi
 }
 
+release_manager_lock() {
+  if [[ -n "$MANAGER_LOCK" ]]; then
+    rmdir -- "$MANAGER_LOCK" 2>/dev/null || warn 'Verrou du gestionnaire non retiré ; inspecte le clone.'
+    MANAGER_LOCK=""
+  fi
+}
+
+release_operation_locks() {
+  release_lifecycle_lock
+  release_manager_lock
+}
+
+# setup, update and env can write for longer than a lifecycle operation. The
+# two-way handshake prevents an uninstall starting between their check and use.
+with_manager_lock() {
+  [[ ! -e "$APP_DIR/.ncraft-uninstall.lock" && ! -L "$APP_DIR/.ncraft-uninstall.lock" ]] || {
+    fail 'Désinstallation en cours ; opération du gestionnaire refusée.'; return 1;
+  }
+  local result
+  if ! (umask 077; mkdir -- "$APP_DIR/.ncraft-manager.lock") 2>/dev/null; then
+    fail 'Une autre opération du gestionnaire est en cours (ou son verrou existe encore).'
+    return 1
+  fi
+  MANAGER_LOCK="$APP_DIR/.ncraft-manager.lock"
+  trap release_operation_locks EXIT
+  if [[ -e "$APP_DIR/.ncraft-uninstall.lock" || -L "$APP_DIR/.ncraft-uninstall.lock" ]]; then
+    release_operation_locks
+    trap - EXIT
+    fail 'Désinstallation en cours ; opération du gestionnaire refusée.'
+    return 1
+  fi
+  "$@"; result=$?
+  release_operation_locks
+  trap - EXIT
+  return "$result"
+}
+
 with_lifecycle_lock() {
+  [[ ! -e "$APP_DIR/.ncraft-uninstall.lock" && ! -L "$APP_DIR/.ncraft-uninstall.lock" ]] || {
+    fail 'Désinstallation en cours ; opération du panneau refusée.'; return 1;
+  }
   mkdir -p -- "$PANEL_DATA_DIR" || { fail 'Impossible de créer DATA_DIR.'; return 1; }
   local lock="$PANEL_DATA_DIR/.panel-lifecycle.lock" result
   if ! (umask 077; mkdir -- "$lock") 2>/dev/null; then
@@ -196,10 +240,16 @@ with_lifecycle_lock() {
     return 1
   fi
   LIFECYCLE_LOCK="$lock"
-  trap release_lifecycle_lock EXIT
+  trap release_operation_locks EXIT
+  if [[ -e "$APP_DIR/.ncraft-uninstall.lock" || -L "$APP_DIR/.ncraft-uninstall.lock" ]]; then
+    release_lifecycle_lock
+    if [[ -n "$MANAGER_LOCK" ]]; then trap release_operation_locks EXIT; else trap - EXIT; fi
+    fail 'Désinstallation en cours ; opération du panneau refusée.'
+    return 1
+  fi
   "$@"; result=$?
   release_lifecycle_lock
-  trap - EXIT
+  if [[ -n "$MANAGER_LOCK" ]]; then trap release_operation_locks EXIT; else trap - EXIT; fi
   return "$result"
 }
 
@@ -695,6 +745,8 @@ Usage : ncraft <commande>
   status                État du processus, santé HTTP, mémoire et configuration masquée
   logs                  Suit les logs du panneau
   update                Pull --ff-only + npm ci + build, sans toucher au monde Bedrock
+  uninstall             Désinstalle avec sauvegarde complète et confirmation
+                        Options : --dry-run, --purge (destructif), --yes, --help
   doctor                Vérifie runtime, OpenPGP, outils système, fichiers, tunnel, libcurl et mémoire
   env                   Gestionnaire interactif .env (catégories, validation)
   env list              Liste .env en masquant les secrets
@@ -716,15 +768,22 @@ EOF
 }
 
 case "${1:-help}" in
-  setup) shift; cmd_setup "$@" ;;
+  setup) shift; with_manager_lock cmd_setup "$@" ;;
   start) shift; cmd_start "$@" ;;
   stop) shift; cmd_stop "$@" ;;
   restart) shift; cmd_restart "$@" ;;
   status) shift; cmd_status "$@" ;;
   logs) shift; cmd_logs "$@" ;;
-  update) shift; cmd_update "$@" ;;
+  update) shift; with_manager_lock cmd_update "$@" ;;
+  uninstall)
+    shift
+    [[ -f "$APP_DIR/scripts/uninstall.mjs" ]] || { fail 'Script de désinstallation absent.'; exit 1; }
+    command -v node >/dev/null 2>&1 || { fail 'Node.js est requis pour désinstaller sans risque.'; exit 1; }
+    exec node "$APP_DIR/scripts/uninstall.mjs" "$@"
+    ;;
+  unistall) fail 'Commande inconnue : unistall. Veux-tu dire ncraft uninstall ?'; exit 2 ;;
   doctor) shift; cmd_doctor "$@" ;;
-  env) shift; cmd_env "$@" ;;
+  env) shift; with_manager_lock cmd_env "$@" ;;
   help|--help|-h) cmd_help ;;
   *) fail "Commande inconnue : $1 (utilise ncraft help)."; exit 2 ;;
 esac

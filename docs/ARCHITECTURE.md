@@ -99,7 +99,15 @@ Missing builds/dependencies/tokens, unrelated invalid configuration, or applicat
 
 ---
 
-## 5. Storage & Safety Invariants
+## 5. Uninstall Safety
+
+`scripts/install-manifest.mjs` verifies the clone's physical path, owner, package identity and trusted Git origin, and records only installer-published tunnel binaries using inode, ownership, timestamps and SHA-256. Installer publication is no-clobber. `scripts/uninstall.mjs` requires the same clone identity, checks for nested mounts and cooperating lifecycle/manager/installer locks, and inspects Linux `/proc`; an inaccessible process is a blocker, not evidence of absence. The manager and installers use a two-way lock handshake with uninstall. Only a verified panel process is sent graceful termination; surviving children and unknown processes block removal. No port or PID file is sufficient evidence to signal a process.
+
+The default action moves the entire clone to a unique sibling backup and reports its path. Purge is separately confirmed and deletes only that verified clone, without following symlinks or crossing mounts. External data and shared/system dependencies are preserved. Missing, altered, running or unverified binaries are retained. Dry-run performs no writes or signals. The manifest and temporary locks are ignored by Git; stale locks and partial failures require manual inspection. `tests/uninstall.test.ts` exercises isolated copies and a simulated process-visibility boundary, never a live installation.
+
+---
+
+## 6. Storage & Safety Invariants
 
 1. **Non-destructive `BEDROCK_SERVER_DIR`**: `assertSafeServerDirectory` requires `path.basename(BEDROCK_SERVER_DIR) === 'server'`, forbids overlap with `DATA_DIR` or the repository root, and checks every ancestor against symlinks before mutating files.
 2. **Version-isolated worlds**: Each managed world in `data/worlds.json` is bound to an exact BDS version and a server-generated folder (`worlds/ncraft_<hex>`), preventing accidental cross-version LevelDB corruption.

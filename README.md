@@ -125,6 +125,9 @@ The installer creates an `ncraft` link to `manage.sh`: `/usr/local/bin` for root
 | `ncraft status` | Shows panel state, HTTP health, memory, and masked variables. |
 | `ncraft logs` | Follows panel logs. |
 | `ncraft update` | Fast-forward-updates `arena/d39673a7-n-craft`, runs `npm ci --ignore-scripts`, and builds without deploying Bedrock. |
+| `ncraft uninstall` | After confirmation, stops verified owned processes and moves the entire clone to a reported sibling backup. |
+| `ncraft uninstall --dry-run [--purge]` | Displays the intended actions and safety blockers without writes or signals. |
+| `ncraft uninstall --purge [--yes]` | **Irreversibly deletes all files inside the verified clone**, after explicit confirmation. |
 | `ncraft doctor` | Checks Node, OpenPGP, system tools, selected tunnel, build, `.env`, `libcurl`, and memory. |
 | `ncraft env` | Opens the interactive configuration manager (categories, validation, backups); secrets are masked. |
 | `ncraft env list` | Lists every variable with its description, without revealing secrets. |
@@ -138,6 +141,14 @@ The installer creates an `ncraft` link to `manage.sh`: `/usr/local/bin` for root
 | `ncraft env validate [--json]` | Checks ports, URLs, booleans, ranges, and tunnel consistency; exits non-zero on blocking errors. |
 | `ncraft env import` | Adds only the documented defaults that are missing; never overwrites a value. |
 | `ncraft env edit` | Opens `.env` with `$EDITOR` or `vi`. |
+
+### Safe uninstallation
+
+Run `ncraft uninstall --dry-run` first. A normal `ncraft uninstall` asks for confirmation, gracefully stops only a panel whose executable, working directory and entry point prove it belongs to this clone, and moves the **entire clone** to the printed sibling backup. The backup includes `.env`, secrets, worlds, snapshots, Git history, dependencies and unknown personal files with their existing ownership and permissions. Protect it accordingly; moving it does **not** reclaim its disk space. The verified `ncraft` link and installer-created, unchanged, unused tunnel binaries may be removed. Unrecorded legacy, modified, hard-linked, shared or running binaries are retained.
+
+`ncraft uninstall --purge` instead permanently removes **everything inside the verified clone**, including personal files, `.env`, worlds and backups. It requires typing `PURGE`, unless `--yes` was explicitly supplied. `--dry-run` never writes or signals, even with `--purge --yes`. Symlinks are not followed, and a mount at or below the clone blocks either mode. External `DATA_DIR`, `BEDROCK_SERVER_DIR`, secrets, system packages, shell profiles, and independent Playit/Portwarp profiles or daemons are not removed. Back them up and manage them separately.
+
+The operation refuses an unrelated process using the installation, an active lifecycle/installer/manager lock, an unknown runtime path, a hidden `/proc` process, or a child that does not stop gracefully. It never kills an unrelated listener or forcibly kills a panel child. On systems where permissions or `hidepid` prevent complete process inspection, the owner must arrange full visibility or handle removal manually; a command line alone is not proof that a hidden process is unrelated. Stale locks must be inspected manually, never blindly deleted. Missing or unsafe ownership evidence leaves the affected optional binaries in place. Partial failures are reported; inspect the printed backup and remaining files before retrying.
 
 `ncraft start` starts only the dashboard. Start Bedrock with **Start** in the dashboard. Closing a browser tab does not stop the panel; stopping the container stops the panel and its children. Bedrock does not automatically start after a container restart: open the dashboard and start it yourself.
 

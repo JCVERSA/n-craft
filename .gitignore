@@ -6,6 +6,13 @@ coverage/
 *.log
 .env*
 !.env.example
+.ncraft-install.json
+.ncraft-install-*.tmp
+.ncraft-manifest.lock/
+.ncraft-uninstall.lock/
+.ncraft-installer.lock/
+.ncraft-portwarp-install.lock/
+.ncraft-manager.lock/
 
 # Runtime data; keep the manually curated catalogue in Git.
 data/state.json
