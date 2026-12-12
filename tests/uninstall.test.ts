@@ -25,18 +25,21 @@ async function fixture(): Promise<Fixture> {
     await copyFile(path.join(project, 'scripts', file), path.join(app, 'scripts', file));
   }
   await writeFile(path.join(app, 'package.json'), '{"name":"nebula-craft"}\n');
-  // Model a fully visible, isolated /proc: the sandbox contains processes from
-  // other users that intentionally deny cwd/exe inspection. Production code
-  // must refuse those; these fixtures must not inspect or signal them.
+  // Restrict the fixture's mocked /proc listing to processes it actually
+  // spawned. Same-UID processes on CI may still hide cwd/exe or descriptors;
+  // production must fail closed for those, but they are not test fixtures.
+  // Children inherit the unique marker, including panels and orphan fixtures.
   const procMock = path.join(base, 'isolated-proc.cjs');
   await writeFile(procMock, `const fs = require('node:fs');
-    const list = fs.readdirSync, stat = fs.statSync, readlink = fs.readlinkSync;
+    const list = fs.readdirSync, readFile = fs.readFileSync, readlink = fs.readlinkSync;
     fs.readdirSync = function(p, ...args) {
       const entries = list.call(this, p, ...args);
       if (String(p) !== '/proc') return entries;
+      const marker = 'NCRAFT_UNINSTALL_TEST_FIXTURE=' + process.env.NCRAFT_UNINSTALL_TEST_FIXTURE;
       return entries.filter((name) => {
         if (!/^[0-9]+$/.test(String(name))) return true;
-        try { return stat('/proc/' + name).uid === process.geteuid(); } catch { return false; }
+        try { return readFile('/proc/' + name + '/environ', 'utf8').split(String.fromCharCode(0)).includes(marker); }
+        catch { return false; }
       });
     };
     fs.readlinkSync = function(p, ...args) {
@@ -46,7 +49,7 @@ async function fixture(): Promise<Fixture> {
       return readlink.call(this, p, ...args);
     };
     require('node:module').syncBuiltinESMExports();\n`);
-  const env = { HOME: home, PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`, LANG: 'C.UTF-8', NODE_OPTIONS: `--require=${procMock}`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const env = { HOME: home, PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`, LANG: 'C.UTF-8', NODE_OPTIONS: `--require=${procMock}`, NCRAFT_UNINSTALL_TEST_FIXTURE: base, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
   assert.equal(spawnSync('/usr/bin/git', ['init', '-q', app], { env }).status, 0);
   assert.equal(spawnSync('/usr/bin/git', ['-C', app, 'config', 'remote.origin.url', 'https://github.com/JCVERSA/n-craft.git'], { env }).status, 0);
   return { base, app, home, bin, outside, env };
@@ -324,9 +327,15 @@ test('a process using this clone and an external Bedrock orphan block deletion w
     const server = path.join(f.outside, 'server'); await mkdir(server);
     const binary = path.join(server, 'bedrock_server'); await copyFile('/bin/sleep', binary); await chmod(binary, 0o755);
     await writeFile(path.join(f.app, '.env'), `PANEL_TOKEN=${secret}\nBEDROCK_SERVER_DIR=${server}\n`);
-    process1 = spawn('/bin/sleep', ['30'], { cwd: f.app, env: f.env, stdio: 'ignore' });
-    process2 = spawn(binary, ['30'], { cwd: server, env: f.env, stdio: 'ignore' });
+    process1 = spawn('/bin/sleep', ['300'], { cwd: f.app, env: f.env, stdio: 'ignore' });
+    process2 = spawn(binary, ['300'], { cwd: server, env: f.env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let orphanStderr = '';
+    process2.stderr?.on('data', (chunk) => { orphanStderr += String(chunk); });
+    await Promise.all([once(process1, 'spawn'), once(process2, 'spawn')]);
     await delay(100);
+    assert.equal(process1.exitCode, null, 'in-clone process exited before the check');
+    assert.equal(process2.exitCode, null, `Bedrock fixture exited before the check: ${orphanStderr}`);
+    assert.equal(process2.signalCode, null, `Bedrock fixture was killed before the check: ${orphanStderr}`);
     const result = run(f, ['uninstall', '--purge', '--yes']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /processus non gérés/);
@@ -384,6 +393,26 @@ test('private malformed manifest errors never expose file contents', async () =>
     assert.notEqual(result.status, 0);
     assert.ok(!`${result.stdout}${result.stderr}`.includes(secret));
   } finally { await rm(f.base, { recursive: true, force: true }); }
+});
+
+test('fixture isolation excludes partially hidden same-user processes outside the fixture', async () => {
+  const f = await fixture();
+  let foreign: ChildProcess | undefined;
+  try {
+    // Deliberately omit the fixture marker. This models a same-UID runner
+    // process which happens to have an unreadable cwd or executable.
+    foreign = spawn('/bin/sleep', ['300'], {
+      cwd: f.outside,
+      env: { HOME: f.home, PATH: f.env.PATH, LANG: 'C.UTF-8' },
+      stdio: 'ignore',
+    });
+    await once(foreign, 'spawn');
+    await delay(100);
+    const result = run(f, ['uninstall', '--dry-run'], '', { FIXTURE_HIDDEN_PID: String(foreign.pid) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotThrow(() => process.kill(foreign!.pid!, 0));
+    assert.equal(await exists(f.app), true);
+  } finally { if (foreign) await terminate(foreign); await rm(f.base, { recursive: true, force: true }); }
 });
 
 test('partially hidden processes block uninstall instead of being assumed unrelated', async () => {
