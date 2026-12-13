@@ -34,7 +34,7 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.5",
-    "ws": "^8.18.3",
+    "ws": "^8.23.2",
     "yauzl": "^3.2.0",
     "yazl": "^3.3.1"
   },
@@ -51,5 +51,13 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "raknet-native": {
+      "cmake-js": "8.0.1"
+    },
+    "@azure/msal-node": {
+      "uuid": "11.1.1"
+    }
   }
 }

@@ -22,6 +22,8 @@ import { parsePlayerLifecycleDetails } from './playerTracker.ts';
 
 const MAX_RECENT_LINES = 500;
 const MAX_LOG_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_PENDING_LOG_BYTES = 4 * 1024 * 1024;
+const MAX_PENDING_LOG_LINES = 2_000;
 const COMMAND_MAX_LENGTH = 1000;
 
 /** The process did not emit Bedrock's completed-startup message in time. */
@@ -58,22 +60,49 @@ interface StartOptions {
 class BoundedLogFile {
   private stream: WriteStream | null = null;
   private sizeBytes = 0;
+  private pendingBytes = 0;
+  private pendingLines = 0;
+  private droppedLines = 0;
+  private failureReported = false;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly filePath: string) {}
 
   append(line: string): void {
     const content = Buffer.from(`${line}\n`, 'utf8');
+    // A stalled disk must not retain an unbounded promise/buffer per log line.
+    // Live/recent console output is independent, but the disk log can have gaps.
+    if (this.pendingBytes + content.byteLength > MAX_PENDING_LOG_BYTES || this.pendingLines >= MAX_PENDING_LOG_LINES) {
+      this.droppedLines += 1;
+      if (this.droppedLines === 1) console.error('[console] Server log backlog is full; disk log lines are being dropped.');
+      return;
+    }
+    this.pendingBytes += content.byteLength;
+    this.pendingLines += 1;
     const write = this.queue.then(async () => {
       await this.ensureOpen();
       if (this.sizeBytes + content.byteLength > MAX_LOG_FILE_BYTES) await this.rotate();
+      const stream = this.stream;
+      if (!stream) throw new Error('Server log stream is unavailable.');
       await new Promise<void>((resolve, reject) => {
-        this.stream!.write(content, (error?: Error | null) => error ? reject(error) : resolve());
+        stream.write(content, (error?: Error | null) => error ? reject(error) : resolve());
       });
       this.sizeBytes += content.byteLength;
+      if (this.failureReported) {
+        this.failureReported = false;
+        console.warn('[console] Server log writing resumed; some lines may be missing.');
+      }
     });
     this.queue = write.catch((error) => {
-      console.error(`[console] Could not write server log: ${(error as Error).message}`);
+      if (this.stream?.destroyed) this.stream = null;
+      this.reportFailure(error);
+    }).finally(() => {
+      this.pendingBytes -= content.byteLength;
+      this.pendingLines -= 1;
+      if (this.droppedLines > 0 && this.pendingBytes <= MAX_PENDING_LOG_BYTES / 2 && this.pendingLines <= MAX_PENDING_LOG_LINES / 2) {
+        console.error(`[console] Dropped ${this.droppedLines} disk log line(s) while the backlog was full.`);
+        this.droppedLines = 0;
+      }
     });
   }
 
@@ -81,7 +110,28 @@ class BoundedLogFile {
     await this.queue;
     const stream = this.stream;
     this.stream = null;
-    if (!stream) return;
+    if (stream) await this.endStream(stream);
+  }
+
+  private reportFailure(error: unknown): void {
+    if (this.failureReported) return;
+    this.failureReported = true;
+    console.error(`[console] Could not write server log; repeated failures will be suppressed until writing resumes: ${(error as Error).message}`);
+  }
+
+  private openStream(): void {
+    const stream = createWriteStream(this.filePath, { flags: 'a', mode: 0o600 });
+    // Write streams emit errors as well as invoking write callbacks. Without a
+    // listener, an asynchronous open/write failure would terminate the panel.
+    stream.on('error', (error) => {
+      if (this.stream === stream) this.stream = null;
+      this.reportFailure(error);
+    });
+    this.stream = stream;
+  }
+
+  private async endStream(stream: WriteStream): Promise<void> {
+    if (stream.destroyed || stream.writableFinished) return;
     await new Promise<void>((resolve) => stream.end(() => resolve()));
   }
 
@@ -99,15 +149,15 @@ class BoundedLogFile {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       this.sizeBytes = 0;
     }
-    this.stream = createWriteStream(this.filePath, { flags: 'a', mode: 0o600 });
+    this.openStream();
   }
 
   private async rotate(): Promise<void> {
     const stream = this.stream;
     this.stream = null;
-    if (stream) await new Promise<void>((resolve) => stream.end(() => resolve()));
+    if (stream) await this.endStream(stream);
     await this.rotateExistingFile();
-    this.stream = createWriteStream(this.filePath, { flags: 'a', mode: 0o600 });
+    this.openStream();
     this.sizeBytes = 0;
   }
 

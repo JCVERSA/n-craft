@@ -329,7 +329,7 @@ Sign in with an empty username and `PANEL_TOKEN` for the `owner` session, or cre
 ### World snapshots, crash recovery, and audit log
 
 - **Snapshots (`data/snapshots/`):** Create `.mcworld` archives while Bedrock is stopped; online capture is limited to the configured active world with matching process/state PID. Stop Bedrock before capturing any other world, because the panel cannot independently identify the loaded world. Online snapshots issue `save hold`, poll `save query`, copy the byte lengths reported by BDS plus validated root sidecars, and attempt `save resume` in a `finally` path (delivery cannot be guaranteed after a process or host failure). Restoring requires Bedrock stopped and creates a `before-restore` snapshot first when the world exists. Scheduled snapshots are opt-in. Archives are subject to retention, not a substitute for independent restore-tested backups.
-- **Crash recovery & monitoring (`data/recovery.json`, `data/monitoring.json`):** Configure bounded restart attempts and backoff after unexpected `bedrock_server` exits, optional resume-after-panel-restart, and configurable disk/CPU/RAM alert thresholds. Live 5-second CPU/RAM process metrics stay in memory and broadcast over WebSocket without rewriting `data/state.json`.
+- **Crash recovery & monitoring (`data/recovery.json`, `data/monitoring.json`):** Configure bounded restart attempts and backoff after unexpected `bedrock_server` exits, optional resume-after-panel-restart, and configurable disk/CPU/RAM alert thresholds. Live 10-second CPU/RAM process metrics stay in memory and broadcast over WebSocket without rewriting `data/state.json`.
 - **RakNet UDP probe & redacted diagnostics:** Test real Bedrock `Unconnected Ping` / `Unconnected Pong` responses locally (`127.0.0.1:19132`) or against the detected public tunnel endpoint, and download a selected-field JSON diagnostic bundle that omits console history and identified secrets, XUIDs, seeds and tunnel endpoints. Metrics and timestamps remain sensitive; review it before sharing.
 - **Audit trail (`data/audit.json`):** Records up to 1,000 recent attributed events (`actor`, `role`, `action`, `detail`) across authentication, server lifecycle, world/pack/snapshot mutations, tunnel/chatbot setup, and console commands.
 
@@ -342,7 +342,7 @@ Keep `DATA_DIR` and, if needed, `BEDROCK_SERVER_DIR` on persistent storage appro
 | Path | Purpose and lifetime |
 | --- | --- |
 | `.env` | Secrets and configuration, including server-side Gemini/NIM keys. Kept by the installer; regular files use mode `0600`. |
-| `data/state.json` | Panel, pipeline, server lifecycle, and selected-tunnel state (address/status only). Volatile 5-second CPU/RAM metrics remain in memory. No Portwarp code, tunnel secret, AI key, Bedrock profile, or chat history. |
+| `data/state.json` | Panel, pipeline, server lifecycle, and selected-tunnel state (address/status only). Volatile 10-second CPU/RAM metrics remain in memory. No Portwarp code, tunnel secret, AI key, Bedrock profile, or chat history. |
 | `DATA_DIR/.ncraft-runtime-settings.json` | Non-secret staged provider/restart overrides and fingerprints of their corresponding `.env` values. Preserve this sidecar with other persistent state. |
 | `BEDROCK_SERVER_DIR/server.properties.ncraft-backup-*` | Previous instance property files retained by the advanced-settings editor; keep or remove manually after inspection. |
 | `data/panel-users.json` | Named panel accounts (`admin`, `operator`, `viewer`) with `scrypt` password hashes (`0600` atomic writes). |
@@ -353,7 +353,7 @@ Keep `DATA_DIR` and, if needed, `BEDROCK_SERVER_DIR` on persistent storage appro
 | `data/bedrock-chatbot/auth/` | Private `0700`/`0600` Microsoft OAuth cache for the dedicated Bedrock account, used only after explicit approval. |
 | `data/bedrock-chatbot/quota.json` | UTC day and aggregate daily quota count; no message, reply, or player identifier. |
 | `~/.portwarp/` | Private Portwarp CLI profile for the current Linux user; managed only by `pwrp`, never copied to `.env` or moved by Nebula Craft. |
-| `data/server.log` | Rotating Bedrock log, limited to 10 MiB with a `.1` copy. |
+| `data/server.log` | Rotating Bedrock log, limited to 10 MiB with a `.1` copy. Pending writes are limited to 4 MiB and 2,000 lines to bound backlog memory; disk lines can be dropped under sustained backlog or storage errors. Check `ncraft logs` for warnings; live/recent console output is separate and is not a durable audit trail. |
 | `data/panel.log`, `data/panel.pid` | `ncraft` manager log and PID. |
 | `data/playit/` | Private default agent secret file; an existing Playit configuration at `~/.local/share/playit/secret.toml` may also be reused. |
 | `data/versions.json` | Manually maintained catalog; never replaced by `.env` or a Deploy operation. |
@@ -372,11 +372,17 @@ npm start
 
 Repository `.npmrc` sets `ignore-scripts=true` so optional native lifecycle scripts (`raknet-native`) are never executed during `npm ci` or `npm install`.
 
+### Dependency security and overrides
+
+The 2026-10-31 full and `--omit=dev` npm audits report **one high-severity vulnerable package, `tar@7.5.24`**, with multiple extraction traversal and denial-of-service advisories (for example [GHSA-mhqm-9wj8-w7r4](https://github.com/advisories/GHSA-mhqm-9wj8-w7r4) and [GHSA-9239-v992-p74f](https://github.com/advisories/GHSA-9239-v992-p74f)). It is present through `bedrock-protocol → raknet-native → cmake-js`; normal installs skip the native build scripts and the chatbot explicitly uses the separate prebuilt `raknet-node` backend. Do not enable those scripts or use this `tar` to extract untrusted archives. A manually invoked native build or changed backend changes this exposure. Re-run `npm audit` and `npm audit --omit=dev` as advisories evolve; this is not a clean audit. The fixed `tar` 8 line requires Node 22+, and the current `cmake-js` 9 line also excludes supported Node 20, so neither is forced onto Node 20.
+
+The lockfile upgrades directly used `ws` and removes the previously reported critical `tar` 4 and vulnerable `axios`/`unzipper` build-tool chains. Scoped overrides select `cmake-js@8.0.1` and `uuid@11.1.1` across the older upstream-declared major ranges. These are not upstream compatibility guarantees: the unused native addon is not compiled in CI, and a live Microsoft login has not been tested. Offline tests exercise the build tool's benign, checksum-verified extraction, MSAL's UUID v4 interfaces, Prismarine's live-flow cache/device/refresh handling, and the chatbot's RakNet loopback. Reassess the overrides when upstream provides compatible fixes; do not use `npm audit fix --force` as a substitute for compatibility review.
+
 `data/versions.json` is a manually maintained catalog of **160 stable builds**, from BDS `1.6.1.0` through `1.21.131.1` (client versions strictly below `1.21.132`), including `1.19.50.02`. URLs use the official Minecraft HTTPS format, though historical archives may become unavailable. During Deploy, the backend rejects unapproved hosts, checks the response, size, and ZIP format, then extracts without zip-slip or symbolic links. An unavailable URL fails before stopping a running server; the catalog is not automatically trimmed.
 
 The automated suite (`tests/*.test.ts`) covers strict RBAC and role-based redaction across REST and WebSocket channels, immediate WebSocket session revocation, online/offline `.mcworld` snapshots with pack-binding sidecars, bounded crash recovery, non-destructive startup and deploy, conditional ELF/OpenSSL 1.1 runtime verification, global-pack refresh and per-world pack activation, simulated Portwarp/Localtonet/Playit runners, private OAuth caching, chatbot AI quota/memory and provider fallback, child-process environment filtering, offline RakNet 11 round trips, and React panel UI views. These tests do not replace testing against the official BDS `1.21.130.x` binary, a Microsoft flow approved by an operator, real tunnel clients, live BDS archives, or Ubuntu download/signature verification in the target environment.
 
-The GitHub Actions workflow runs TypeScript typechecking, tests, and a production build on Ubuntu with Node.js 22. The native `raknet-native` addon is intentionally not built or exercised by CI; the chatbot uses the prebuilt `raknet-node` binding.
+The GitHub Actions workflow runs TypeScript typechecking, tests, and a production build on Ubuntu with Node.js 20 and 22. The native `raknet-native` addon is intentionally not built or exercised by CI; the chatbot uses the prebuilt `raknet-node` binding.
 
 ## Project Links
 
