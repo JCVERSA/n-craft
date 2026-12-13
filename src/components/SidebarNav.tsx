@@ -400,11 +400,6 @@ export const SidebarNav = memo(function SidebarNav({
           </CollapsedTooltip>
         </div>
 
-        <a href="/demo.html" aria-label="Démo isolée" title="Ouvrir la démo isolée (sans connexion au serveur)"
-          className={`flex h-8 items-center rounded-lg text-xs font-medium text-[#B8AED0] hover:bg-[#1C1728] hover:text-[#F3EEFC] ${collapsed ? 'justify-center' : 'gap-2 px-2.5'}`}>
-          <span aria-hidden="true">✦</span>{!collapsed && <span>Démo isolée</span>}
-        </a>
-
         {collapsed ? (
           <CollapsedTooltip
             enabled={collapsed}

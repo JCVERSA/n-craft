@@ -12,7 +12,7 @@ Browser (React 19 SPA, self-hosted Space Grotesk & JetBrains Mono)
   ▼
 server.ts (Express 4 + ws WebSocket server on /api/server/console)
   ├── Auth & Security     src/auth.ts, src/security.ts, src/audit.ts
-  ├── REST Routers        src/routes/{auth,server,pixelStudio}.routes.ts
+  ├── REST Routers        src/routes/{auth,server}.routes.ts
   ├── Persistent State    src/state.ts (atomic JSON; 5s CPU/RAM kept in memory)
   ├── BDS Core            src/bedrock/
   │   ├── deployPipeline.ts, installRelease.ts, configWriter.ts
@@ -21,8 +21,7 @@ server.ts (Express 4 + ws WebSocket server on /api/server/console)
   │   └── runtimeDependencies.ts, scheduler.ts, processMetrics.ts, playerRoster.ts
   ├── Tunnels             src/portwarp/, src/playit/, src/localtonet/
   ├── Monitoring & Probe  src/preflight.ts, src/monitoring.ts, src/networkProbe.ts, src/diagnostics.ts
-  ├── In-Game Chatbot     src/bedrock/chatbot/ (protocol 898 / 1.21.130 only)
-  └── Pixel Studio AI     src/pixelStudio/aiService.ts
+  └── In-Game Chatbot     src/bedrock/chatbot/ (protocol 898 / 1.21.130 only)
 ```
 
 ### Dashboard port resolution and recovery
@@ -45,7 +44,6 @@ The [frontend integration foundation](FRONTEND_INTEGRATION.md) records the pinne
 - `src/views/LivePanelView.tsx` — Session lifecycle, status/world polling, `/api/server/console` WebSocket client, hash-synced navigation, and lazy tab orchestration. A `4401` socket close expires the session; `4403` reloads its role. Principal changes cancel dialogs and discard stale API results. Failed status reads clear live state instead of inventing values.
 - `src/api/` — Same-origin bounded JSON client, authentication and account wrappers, presentation-only permissions, WebSocket parsing, and runtime contracts for key live data. Server checks remain authoritative.
 - `src/components/LiveDashboardShell.tsx` — Responsive authenticated navigation, real role/account, real alerts, search, and local display preferences; no prototype role switching.
-- `demo.html` / `src/demo/` — Separate, initially locked prototype copied from `JCVERSA/ncrafto` commit `43ab94e7663f4047a2493779cb128c0f86a205c9`. Its data/actions stay simulated, the banner persists, storage keys are separated, and a `connect-src 'none'; form-action 'none'` CSP blocks requests/submissions. It is same-origin, not a sandbox against malicious scripts; static assets and user-clicked external links still use normal browser navigation. The source repository exposed no root license file at that commit; review redistribution rights and preserved component/asset notices.
 - `src/views/panel/`
   - `panelHelpers.ts` — Shared types, tab metadata, API-client re-export, byte/duration formatters, and configuration validators.
   - `PanelPrimitives.tsx` — `PanelHeading`, `StatusPill`, `LiveUptime`, `MetricTile`, `WorldDetail`, `CheckRow`, and `PanelLoadingFallback`.
@@ -57,13 +55,12 @@ The [frontend integration foundation](FRONTEND_INTEGRATION.md) records the pinne
   - `ServerSettingsControls.tsx` — API-backed instance-wide advanced properties and admin-only staged tunnel/restart settings; no fake values.
   - `ConsolePanel.tsx` *(lazy)* — Role-limited Bedrock commands and administrator-only raw console lines over WebSocket.
 - `src/views/OperationsView.tsx` *(lazy)* — Online/offline snapshots, RakNet UDP ping probes, crash recovery, resource alerts, player/XUID roster, `owner` account management, redacted diagnostics export, and audit log.
-- `src/views/PixelStudioView.tsx` *(lazy)* — Browser-local sprite & animation editor with optional `operator`+ AI generation.
 
 ---
 
 ## 3. Security & RBAC Model
 
-> **Scope and release status:** the controls below describe the local Step 3B changes, not a verified remote deployment. They protect the identified API fields and normal roster identities; they do not prove arbitrary user-supplied world names or other free-form content are anonymous. The demo remains separate and simulated. See [the integration foundation](FRONTEND_INTEGRATION.md) for limitations and release gates.
+> **Scope and release status:** the controls below describe the local Step 3B changes, not a verified remote deployment. They protect the identified API fields and normal roster identities; they do not prove arbitrary user-supplied world names or other free-form content are anonymous. The simulated demo and Pixel Studio were removed in 3F; existing browser-local projects and downloads are not automatically modified. See [the integration foundation](FRONTEND_INTEGRATION.md) for limitations and release gates.
 
 ### Settings persistence and safety
 
@@ -80,8 +77,8 @@ The [frontend integration foundation](FRONTEND_INTEGRATION.md) records the pinne
 - **Live revocation**: Server-side authorization uses the current session and role on each request. Active console sockets close with `4401` on revocation/expiry and `4403` on a role change. Without an open console socket, the visible UI rechecks a session every 30 seconds and when the page becomes visible; this is not instantaneous UI notification. Sensitive delayed responses recheck roles and active archive streams are interrupted on demotion. A mutation already admitted may still finish after a role changes; do not assume revocation rolls it back.
 
 ### Role Enforcement & Redaction
-- **`viewer`**: Read-only access. World seeds, administrator XUIDs, player XUIDs, raw logs, server-directory paths and setup/claim codes are withheld by the relevant APIs. Roster IDs are pseudonymized within the process, while player names may still be visible. No console commands, archive downloads or Pixel Studio AI.
-- **`operator`**: Operational control includes start/stop, deploy, gameplay settings, world import/rename, manual snapshots, tunnel/chatbot linking and Pixel Studio AI. Operators can see seeds and use setup codes, but not administrator or player XUIDs or raw logs. Console input is limited to `say`, `tell`, `msg`, `w`, `me` and `list`; all other commands, including `reload`, require an admin. An accepted stdin write does not prove execution. Operators cannot download archives/diagnostics, delete worlds, modify admin XUIDs, restore/delete/schedule snapshots, manage packs or edit recovery/monitoring thresholds.
+- **`viewer`**: Read-only access. World seeds, administrator XUIDs, player XUIDs, raw logs, server-directory paths and setup/claim codes are withheld by the relevant APIs. Roster IDs are pseudonymized within the process, while player names may still be visible. No console commands or archive downloads.
+- **`operator`**: Operational control includes start/stop, deploy, gameplay settings, world import/rename, manual snapshots and tunnel/chatbot linking. Operators can see seeds and use setup codes, but not administrator or player XUIDs or raw logs. Console input is limited to `say`, `tell`, `msg`, `w`, `me` and `list`; all other commands, including `reload`, require an admin. An accepted stdin write does not prove execution. Operators cannot download archives/diagnostics, delete worlds, modify admin XUIDs, restore/delete/schedule snapshots, manage packs or edit recovery/monitoring thresholds.
 - **`admin`**: Full server, world, pack, snapshot, recovery, monitoring, XUID, raw console, archive/diagnostic export, and audit-log access.
 - **`owner`**: All `admin` privileges plus creating, re-roling, and deleting panel user accounts.
 

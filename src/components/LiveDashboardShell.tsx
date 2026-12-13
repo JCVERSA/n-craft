@@ -123,7 +123,6 @@ export function LiveDashboardShell({
           </div>)}
         </nav>
         <div className="live-modal-actions"><button type="button" onClick={() => { setMobileOpen(false); setSettingsOpen(true); }}><Settings2 size={15} /> Préférences</button>
-          <a href="/demo.html">Démo isolée <ChevronRight size={14} /></a>
           <button type="button" onClick={onLogout} disabled={logoutBusy}><LogOut size={15} /> {logoutBusy ? 'Déconnexion…' : 'Déconnexion'}</button></div>
       </NebulaModal>}
 
@@ -158,7 +157,6 @@ export function LiveDashboardShell({
             <span>{label}</span><input type="checkbox" checked={preferences[key]} onChange={(event) => setPreferences({ ...preferences, [key]: event.target.checked })} />
           </label>)}
         </div>
-        <a className="nether-btn nether-btn--quiet" href="/demo.html">Ouvrir la démo isolée</a>{' '}
         <button type="button" className="nether-btn nether-btn--primary" onClick={() => setSettingsOpen(false)}>Terminé</button>
       </NebulaModal>}
     </div>

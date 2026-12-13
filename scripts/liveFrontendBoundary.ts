@@ -1,8 +1,8 @@
 import path from 'node:path';
 import type { Plugin } from 'vite';
 
-// These are the simulation entry points in the pinned ncrafto source. The
-// existing demo is allowed to use them, but the live application is not.
+// Tripwire for simulator entry points from the pinned ncrafto reference.
+// No application entry should import the removed demo or its simulations.
 const referenceSimulationNames = new Set([
   'mockpaneldata',
   'panelsimulationcore',
@@ -30,10 +30,9 @@ function forbiddenLiveModule(moduleId: string, projectDirectory: string): string
 
 /**
  * Check the resolved production module graph, including lazy imports, from the
- * live HTML entry. A separately built demo may exist temporarily, but none of
- * its modules or the reference's known simulator entry points may be reached
- * by the live entry. This is a tripwire, not a substitute for reviewing copied
- * components for inline or renamed mock behavior.
+ * live HTML entry. The removed demo and the reference's known simulator entry
+ * points must not be reached by the live entry. This is a tripwire, not a
+ * substitute for reviewing copied components for inline or renamed mock behavior.
  */
 export function liveFrontendBoundary(projectDirectory: string, liveHtmlEntry: string): Plugin {
   const root = path.resolve(projectDirectory);

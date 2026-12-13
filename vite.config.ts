@@ -24,7 +24,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         panel: liveHtmlEntry,
-        demo: path.join(projectDirectory, 'demo.html'),
       },
     },
   },

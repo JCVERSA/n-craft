@@ -126,7 +126,7 @@ export function CheckRow({ label, ok, detail }: { label: string; ok: boolean | n
 
 export function PanelLoadingFallback({ label }: { label: string }) {
   return (
-    <div className="pixel-studio-loading" role="status" aria-live="polite">
+    <div className="panel-loading" role="status" aria-live="polite">
       <Loader2 className="spin-soft" size={20} /> {label}
     </div>
   );

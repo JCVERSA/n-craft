@@ -2,7 +2,6 @@ import {
   Activity,
   Globe,
   Package,
-  Paintbrush,
   Server,
   ShieldCheck,
   Terminal,
@@ -20,8 +19,7 @@ export type PanelTabId =
   | 'worlds'
   | 'diagnostics'
   | 'operations'
-  | 'console'
-  | 'pixel-studio';
+  | 'console';
 
 export type PanelToastTone = 'success' | 'warning' | 'error' | 'info';
 
@@ -39,7 +37,6 @@ export const PANEL_TABS: Array<{ id: PanelTabId; label: string; compactLabel: st
   { id: 'diagnostics', label: 'Diagnostics', compactLabel: 'Diag.', icon: ShieldCheck },
   { id: 'operations', label: 'Opérations', compactLabel: 'Ops', icon: Activity },
   { id: 'console', label: 'Console', compactLabel: 'Console', icon: Terminal },
-  { id: 'pixel-studio', label: 'Pixel Studio', compactLabel: 'Studio', icon: Paintbrush },
 ];
 
 export const BRANCHED_NAV_ITEMS: BranchedMenuItem[] = [
@@ -62,12 +59,6 @@ export const BRANCHED_NAV_ITEMS: BranchedMenuItem[] = [
     children: [
       { value: 'diagnostics', label: 'Diagnostics système' },
       { value: 'operations', label: 'Snapshots, accès et alertes' },
-    ],
-  },
-  {
-    label: 'Création',
-    children: [
-      { value: 'pixel-studio', label: 'Pixel Studio' },
     ],
   },
 ];

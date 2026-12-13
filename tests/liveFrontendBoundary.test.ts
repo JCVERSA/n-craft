@@ -44,6 +44,7 @@ test('the production Vite configuration registers the live frontend boundary', a
   const input = config.build.rollupOptions.input;
   assert.ok(input && typeof input === 'object' && !Array.isArray(input));
   assert.equal(input.panel, path.resolve('index.html'));
+  assert.deepEqual(Object.keys(input), ['panel'], 'only the authenticated panel is a production entry');
 });
 
 test('live build allows an independent demo and handles a cyclic live module graph', async (t) => {

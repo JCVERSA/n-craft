@@ -82,7 +82,6 @@ const WorldsPanel = lazy(() => import('./panel/WorldsPanel.tsx'));
 const DiagnosticsPanel = lazy(() => import('./panel/DiagnosticsPanel.tsx'));
 const OperationsView = lazy(() => import('./OperationsView.tsx'));
 const ConsolePanel = lazy(() => import('./panel/ConsolePanel.tsx'));
-const PixelStudioView = lazy(() => import('./PixelStudioView.tsx'));
 
 const PANEL_TOAST_LOOKS: Record<PanelToastTone, { background: string; fuse: string; icon: ReactNode }> = {
   success: { background: 'rgba(18, 34, 28, 0.98)', fuse: '#9be6b0', icon: <CheckCircle2 size={17} /> },
@@ -1982,26 +1981,6 @@ export function LivePanelView() {
               />
             </Suspense>
           )}
-        </section>
-
-        <section
-          id="panel-pixel-studio"
-          className="ncraft-tab-panel"
-          role="tabpanel"
-          aria-labelledby="mobile-tab-pixel-studio"
-          tabIndex={0}
-          hidden={activeSection !== 'pixel-studio'}
-        >
-          {activeSection === 'pixel-studio' && (canOperate ? (
-            <Suspense fallback={<PanelLoadingFallback label="Chargement de Pixel Studio…" />}>
-              <PixelStudioView key={`${authStatus?.username ?? ''}:${panelRole ?? ''}`} onNotify={notifyPanel} />
-            </Suspense>
-          ) : (
-            <div className="nether-callout nether-callout--warning" role="status">
-              <ShieldCheck size={17} />
-              <span>La génération d’images et d’animations est réservée aux comptes operator, admin ou owner.</span>
-            </div>
-          ))}
         </section>
 
         <footer className="ncraft-footer">

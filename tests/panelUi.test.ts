@@ -70,7 +70,7 @@ function sampleWorld(overrides: Partial<ManagedWorld> = {}): ManagedWorld {
 test('panelHelpers validate hashes, byte/duration formatting, and deploy configurations', () => {
   assert.equal(panelTabFromHash('#overview'), 'overview');
   assert.equal(panelTabFromHash('#operations'), 'operations');
-  assert.equal(panelTabFromHash('#pixel-studio'), 'pixel-studio');
+  assert.equal(panelTabFromHash('#pixel-studio'), null);
   assert.equal(panelTabFromHash('#unknown-tab'), null);
 
   assert.equal(formatBytes(null), 'inconnu');

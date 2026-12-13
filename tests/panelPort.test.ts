@@ -124,9 +124,11 @@ test('manage.sh env menu delegates to the schema-driven manager', async () => {
   assert.doesNotMatch(source, /^\s*keys=\(/m, 'Bash keys array must not come back');
   assert.doesNotMatch(source, /^\s*descriptions=\(/m, 'Bash descriptions array must not come back');
   assert.match(source, /node "\$ENV_HELPER" menu/, 'cmd_env_menu must launch the JS manager');
-  for (const key of ['NCRAFT_PORT', 'PIXEL_STUDIO_NIM_MODEL', 'PIXEL_STUDIO_GEMINI_MODEL']) {
+  for (const key of ['NCRAFT_PORT', 'GEMINI_API_KEY', 'NVIDIA_NIM_API_KEY', 'CHATBOT_GEMINI_MODEL', 'CHATBOT_NIM_MODEL']) {
     assert.ok(KNOWN_KEYS.includes(key), `${key} must stay available in the manager`);
   }
+  assert.ok(!KNOWN_KEYS.includes('PIXEL_STUDIO_NIM_MODEL'));
+  assert.ok(!KNOWN_KEYS.includes('PIXEL_STUDIO_GEMINI_MODEL'));
 });
 
 test('every schema key still has one description record', async () => {

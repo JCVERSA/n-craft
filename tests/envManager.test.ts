@@ -153,6 +153,17 @@ test('env set/unset preserves unrelated values and masks secrets by default', as
   assert.match(content, /^PORT=32123$/m);
 });
 
+test('removed model settings remain untouched as inert custom values during unrelated env edits', async (t) => {
+  const root = await createFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const envPath = path.join(root, '.env');
+  const oldLines = 'PIXEL_STUDIO_NIM_MODEL=old/model\nPIXEL_STUDIO_GEMINI_MODEL=old-gemini\n';
+  await writeFile(envPath, `PANEL_TOKEN=0123456789abcdef0123456789abcdef\n${oldLines}`, { mode: 0o600 });
+  const result = invoke(root, 'set', 'CHATBOT_GEMINI_MODEL', 'gemini-test');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok((await readFile(envPath, 'utf8')).includes(oldLines));
+});
+
 test('migrates the old Localtonet default once and preserves later explicit choices', async (t) => {
   const root = await createFixture();
   t.after(async () => rm(root, { recursive: true, force: true }));

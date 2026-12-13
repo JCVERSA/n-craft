@@ -8,7 +8,7 @@ register(`data:text/javascript,${encodeURIComponent('export async function load(
 const { LiveDashboardShell } = await import('../src/components/LiveDashboardShell.tsx');
 const { RuntimeSettingsControls, AdvancedBedrockControls } = await import('../src/views/panel/ServerSettingsControls.tsx');
 
-test('live navigation shows the actual account, available sections, Pixel Studio and a clearly separate demo', () => {
+test('live navigation shows the actual account and real sections without removed features', () => {
   const html = renderToStaticMarkup(h(LiveDashboardShell, {
     activeTab: 'overview', onSelectTab: () => undefined, status: 'stopped', worldName: undefined, version: undefined,
     username: 'lecteur-test', role: 'viewer', worlds: [], alerts: null,
@@ -17,8 +17,8 @@ test('live navigation shows the actual account, available sections, Pixel Studio
     onStart: () => undefined, onStop: () => undefined, onLogout: () => undefined,
     onUpdate: () => undefined, onAbout: () => undefined, children: h('div', null, 'Contenu réel'),
   }));
-  for (const text of ['lecteur-test', 'viewer', 'Pixel Studio', 'Déploiement', 'Mondes', 'Diagnostics', 'Opérations', 'Console', 'Démo isolée']) assert.ok(html.includes(text), text);
-  assert.match(html, /href="\/demo\.html"/);
+  for (const text of ['lecteur-test', 'viewer', 'Déploiement', 'Mondes', 'Diagnostics', 'Opérations', 'Console']) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /Pixel Studio|Démo isolée|href="\/demo\.html"/i);
   assert.match(html, /Alertes indisponibles/);
   assert.doesNotMatch(html, /switchDemoRole|Simulated Login|simulation preview/);
   assert.match(html, /disabled=""[^>]*>.*Démarrer/s);

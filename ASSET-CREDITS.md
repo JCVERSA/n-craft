@@ -1,6 +1,6 @@
 # UI asset provenance
 
-The isolated demo includes interface source from [JCVERSA/ncrafto](https://github.com/JCVERSA/ncrafto) at `43ab94e7663f4047a2493779cb128c0f86a205c9`; the live shell adapts the later reference recorded in [frontend integration](docs/FRONTEND_INTEGRATION.md). No repository-level license file was present at those pins. The owner confirmed authorization to reuse the reference UI source and assets for this integration; that does not grant unrelated third-party rights. Retain the applicable component notices and licenses, including the Uiverse credits in `src/demo/components/` and `src/components/uiverse/`, and verify any rights needed for other redistribution.
+The live shell adapts interface source from [JCVERSA/ncrafto](https://github.com/JCVERSA/ncrafto) at the pin recorded in [frontend integration](docs/FRONTEND_INTEGRATION.md). No repository-level license file was present at that pin. The owner confirmed authorization to reuse the reference UI source and assets for this integration; that does not grant unrelated third-party rights. Retain the applicable component notices and licenses, including the Uiverse credits in `src/components/uiverse/`, and verify any rights needed for other redistribution.
 
 These assets are bundled locally for the operator dashboard; the app does not fetch them from GitHub at runtime.
 

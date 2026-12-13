@@ -28,7 +28,7 @@ try {
   await mkdir(data, { recursive: true });
   // Use a separate project directory as well as separate data: dotenv and
   // runtime settings must never inspect a developer's real .env or locks.
-  for (const name of ['index.html', 'demo.html', 'vite.config.ts', 'package.json', 'src', 'public', 'scripts', 'node_modules']) {
+  for (const name of ['index.html', 'vite.config.ts', 'package.json', 'src', 'public', 'scripts', 'node_modules']) {
     await symlink(path.join(root, name), path.join(directory, name));
   }
   await writeFile(path.join(bedrock, 'bedrock_server'), 'isolated browser fixture; not executable\n', { mode: 0o600 });
@@ -94,6 +94,79 @@ try {
   assert.ok(!(await owner.locator('#panel-overview').innerText()).match(/Online \(Sim|Simulated|simulé|simulation/i));
   assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'desktop must not overflow horizontally');
   console.log('PASS overview shows real status, audit, snapshots and explicit unavailable throughput');
+
+  // Seed a representative pre-removal project once, before login. Never re-seed
+  // on navigation: byte-for-byte checks would otherwise hide an accidental clear.
+  const pixels = Array.from({ length: 16 }, (_, y) => Array.from({ length: 16 }, (_, x) => x === y ? '#123456' : ''));
+  const legacyProject = ` ${JSON.stringify({
+    schemaVersion: 1, name: 'Projet été ✨', gridSize: 16, paletteId: 'minecraft',
+    paletteColors: ['#123456', '#ABCDEF'], selectedColor: '#123456', fps: 4, activeFrameIndex: 0,
+    frames: [{ id: 'frame-1', pixels, durationMs: 250 }], updatedAt: 1_700_000_000_000,
+  })}\n`;
+  const preservedDownloads = {
+    'legacy.ncraft-pixel.json': Buffer.from(legacyProject),
+    'legacy.png': Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=', 'base64'),
+    'legacy.gif': Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'),
+  };
+  const downloadsDirectory = path.join(directory, 'existing-downloads');
+  await mkdir(downloadsDirectory);
+  for (const [name, bytes] of Object.entries(preservedDownloads)) await writeFile(path.join(downloadsDirectory, name), bytes);
+  const preservation = await newPage();
+  let unexpectedDownloads = 0;
+  const pixelRequests = [];
+  preservation.on('download', () => { unexpectedDownloads++; });
+  preservation.on('request', request => { if (request.url().includes('/api/pixel-studio')) pixelRequests.push(request.url()); });
+  await preservation.goto(origin, { waitUntil: 'domcontentloaded' });
+  await preservation.evaluate((value) => localStorage.setItem('ncraft.pixel-studio.project.v1', value), legacyProject);
+  const assertProjectPreserved = async () => assert.equal(
+    await preservation.evaluate(() => localStorage.getItem('ncraft.pixel-studio.project.v1')), legacyProject,
+    'legacy project bytes must never be cleared or rewritten',
+  );
+  await login(preservation);
+  await preservation.locator('#panel-overview').waitFor({ state: 'visible' });
+  await assertProjectPreserved();
+  assert.equal(await preservation.locator('#panel-pixel-studio, a[href^="/demo.html"]').count(), 0);
+  assert.equal(await preservation.getByRole('button', { name: /Pixel Studio/i }).count(), 0);
+
+  await preservation.getByRole('button', { name: 'Préférences d’interface' }).click();
+  const preferences = preservation.getByRole('dialog', { name: 'Préférences d’interface' });
+  assert.equal(await preferences.getByText(/démo|Pixel Studio/i).count(), 0);
+  const ambient = preferences.getByLabel('Ambiance lumineuse');
+  assert.equal(await ambient.isChecked(), true);
+  await ambient.uncheck();
+  await preservation.waitForFunction(() => JSON.parse(localStorage.getItem('ncraft-live-preferences')).ambientGlow === false);
+  assert.equal(await preservation.locator('.ncraft-rune-field').count(), 0, 'normal ambient preference still disables the live backdrop');
+  await ambient.check();
+  await preservation.waitForFunction(() => JSON.parse(localStorage.getItem('ncraft-live-preferences')).ambientGlow === true);
+  assert.equal(await preservation.locator('.ncraft-rune-field').count(), 1, 'normal ambient preference still restores the live backdrop');
+  await preferences.getByRole('button', { name: 'Terminé' }).click();
+  await assertProjectPreserved();
+
+  await preservation.getByRole('button', { name: /Rechercher une section ou un monde/ }).click();
+  const search = preservation.getByRole('dialog', { name: 'Rechercher dans le panneau' });
+  await search.getByLabel('Rechercher une section ou un monde').fill('Pixel Studio');
+  await search.getByText('Aucune section correspondante.').waitFor();
+  await preservation.keyboard.press('Escape');
+  await nav(preservation, 'Mondes');
+  await preservation.locator('#panel-worlds').waitFor({ state: 'visible' });
+  await assertProjectPreserved();
+  await preservation.goto(`${origin}/#pixel-studio`, { waitUntil: 'domcontentloaded' });
+  await preservation.locator('#panel-worlds').waitFor({ state: 'visible' }); // Unknown same-document hashes retain the current section.
+  assert.equal(await preservation.locator('#panel-pixel-studio').count(), 0);
+  await assertProjectPreserved();
+  await preservation.reload({ waitUntil: 'domcontentloaded' });
+  await preservation.locator('#panel-overview').waitFor({ state: 'visible', timeout: 30_000 });
+  await assertProjectPreserved();
+  await preservation.getByRole('button', { name: 'Déconnexion', exact: true }).click();
+  await preservation.locator('#panel-token').waitFor({ state: 'visible' });
+  await assertProjectPreserved();
+  await login(preservation);
+  await assertProjectPreserved();
+  for (const [name, bytes] of Object.entries(preservedDownloads)) assert.deepEqual(await readFile(path.join(downloadsDirectory, name)), bytes);
+  assert.equal(unexpectedDownloads, 0);
+  assert.deepEqual(pixelRequests, []);
+  await preservation.context().close();
+  console.log('PASS removed navigation/search/hash and legacy browser data/download preservation across preferences, reload and sessions');
 
   // Exercise actual recovery/error states without changing any server data.
   const degraded = await newPage();
@@ -193,6 +266,8 @@ try {
   const mobileMenu = mobile.getByRole('button', { name: 'Ouvrir la navigation' });
   await mobileMenu.click();
   const mobileDialog = mobile.getByRole('dialog', { name: 'Navigation' });
+  assert.equal(await mobileDialog.getByText(/Pixel Studio|Démo isolée/i).count(), 0);
+  assert.equal(await mobileDialog.locator('a[href^="/demo.html"]').count(), 0);
   await mobile.waitForFunction(() => document.activeElement?.closest('[role="dialog"]'));
   await mobile.keyboard.press('Tab');
   assert.ok(await mobile.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]'))), 'dialog keeps keyboard focus inside');

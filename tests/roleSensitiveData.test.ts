@@ -8,8 +8,6 @@ import test from 'node:test';
 import type { Request, Response } from 'express';
 import { PanelAuthService, type PanelPrincipal } from '../src/auth.ts';
 import { createServerRouter, type ServerRouteDependencies } from '../src/routes/server.routes.ts';
-import { createPixelStudioRouter } from '../src/routes/pixelStudio.routes.ts';
-import type { PixelStudioAIService } from '../src/pixelStudio/aiService.ts';
 
 const TOKEN = 'role-sensitive-data-test-panel-token-at-least-32-bytes';
 
@@ -142,40 +140,4 @@ test('viewer status omits temporary integration credentials while operators can 
   const operatorWorlds = await (await fetch(`${origin}/api/server/worlds`, { headers: { cookie: operatorCookie } })).json() as Record<string, any>;
   assert.equal(operatorWorlds.worlds[0].seed, 'secret-world-seed');
   assert.deepEqual(operatorWorlds.worlds[0].configuration.adminXuids, []);
-});
-
-test('Pixel Studio generation and animation require operator role, not merely a session', async (context) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'ncraft-pixel-rbac-'));
-  context.after(() => rm(directory, { recursive: true, force: true }));
-  const auth = new PanelAuthService(TOKEN, directory);
-  await auth.initialize();
-  await auth.createUser('viewer-test', 'viewer-test-password-long', 'viewer');
-  await auth.createUser('operator-test', 'operator-test-password-long', 'operator');
-  const viewer = (await auth.authenticate({ username: 'viewer-test', password: 'viewer-test-password-long' }))!;
-  const operator = (await auth.authenticate({ username: 'operator-test', password: 'operator-test-password-long' }))!;
-  const calls = { generate: 0, animate: 0 };
-  const ai = {
-    getStatus() { return { configured: true }; },
-    async generateMatrix() { calls.generate += 1; return { result: [[0]], provider: 'gemini' }; },
-    async generateAnimation() { calls.animate += 1; return { result: [[[0]]], provider: 'gemini' }; },
-  } as unknown as PixelStudioAIService;
-  const app = express();
-  app.use(express.json());
-  app.use('/api/pixel-studio', createPixelStudioRouter(auth, ai));
-  const origin = await listen(app, (cleanup) => context.after(cleanup));
-
-  const send = (cookie: string, endpoint: 'generate' | 'animate') => fetch(`${origin}/api/pixel-studio/${endpoint}`, {
-    method: 'POST',
-    headers: { cookie, origin, 'content-type': 'application/json' },
-    body: JSON.stringify({ prompt: 'test prompt', animationType: 'idle', frameCount: 2, currentMatrix: [[0]] }),
-  });
-  const viewerCookie = cookieFor(auth, viewer);
-  const operatorCookie = cookieFor(auth, operator);
-
-  assert.equal((await send(viewerCookie, 'generate')).status, 403);
-  assert.equal((await send(viewerCookie, 'animate')).status, 403);
-  assert.deepEqual(calls, { generate: 0, animate: 0 }, 'viewer requests must not reach paid AI providers');
-  assert.equal((await send(operatorCookie, 'generate')).status, 200);
-  assert.equal((await send(operatorCookie, 'animate')).status, 200);
-  assert.deepEqual(calls, { generate: 1, animate: 1 });
 });

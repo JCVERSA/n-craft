@@ -25,9 +25,7 @@ import { LocaltonetRunner } from './src/localtonet/localtonetRunner.ts';
 import { PortwarpRunner } from './src/portwarp/portwarpRunner.ts';
 import { resolveTunnelProvider } from './src/tunnelProvider.ts';
 import { createAuthRouter } from './src/routes/auth.routes.ts';
-import { createPixelStudioRouter } from './src/routes/pixelStudio.routes.ts';
 import { createServerRouter } from './src/routes/server.routes.ts';
-import { PixelStudioAIService } from './src/pixelStudio/aiService.ts';
 import { StateStore } from './src/state.ts';
 import { VersionCatalog } from './src/versionCatalog.ts';
 import { resolvePanelPort } from './src/panelPort.ts';
@@ -79,7 +77,6 @@ const catalog = new VersionCatalog(dataDirectory);
 await catalog.load();
 const worldManager = new WorldManager(dataDirectory, serverDirectory);
 
-const pixelStudioAI = new PixelStudioAIService();
 const bedrockConsole = new BedrockConsole(dataDirectory);
 const inspector = new SystemInspector(
   dataDirectory,
@@ -162,7 +159,6 @@ app.get('/api/health', (_request, response) => {
 // all interactive UI and authentication routes require a trusted HTTPS hop in production.
 app.use(requireHttpsInProduction);
 app.use('/api/auth', createAuthRouter(auth, audit));
-app.use('/api/pixel-studio', createPixelStudioRouter(auth, pixelStudioAI));
 app.use('/api/server', createServerRouter({
   auth,
   state,
@@ -185,6 +181,18 @@ app.use('/api/server', createServerRouter({
   runtimeSettings,
 }));
 app.use('/api', (_request, response) => response.status(404).json({ error: 'Route API introuvable.' }));
+
+// Retired entry: never let Vite or the SPA fallback serve it, even with stale
+// build files. Match decoded paths as static middleware also accepts URL escapes.
+app.use((request, response, next) => {
+  let pathname: string;
+  try { pathname = decodeURIComponent(request.path); } catch { next(); return; }
+  if (/^\/+demo\.html(?:\/|$)/i.test(pathname)) {
+    response.status(404).type('text/plain').send('Not found.');
+    return;
+  }
+  next();
+});
 
 let viteServer: ViteDevServer | null = null;
 if (process.env.NODE_ENV !== 'production') {

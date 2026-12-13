@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { build } from 'esbuild';
 import { ChatbotAIService, type ChatbotAIMessage } from '../src/bedrock/chatbot/aiService.ts';
 
 async function makeDirectory(): Promise<string> {
@@ -124,4 +125,24 @@ test('zero daily limit disables requests and replies are plain, bounded chat tex
   assert.deepEqual(await service.answer('hello'), { status: 'daily_limit' });
   assert.equal(calls, 0);
   service.shutdown();
+});
+
+
+test('chatbot AI still builds with the shared Gemini dependency and configures both providers offline', async (t) => {
+  const root = await makeDirectory();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const service = new ChatbotAIService(root, {
+    environment: { GEMINI_API_KEY: 'local-fixture-key', NVIDIA_NIM_API_KEY: 'local-fixture-key', CHATBOT_DAILY_LIMIT: '0' },
+  });
+  assert.equal(service.hasProvider, true);
+  await service.initialize();
+  assert.deepEqual(await service.answer('no provider request should be sent'), { status: 'daily_limit' });
+  service.shutdown();
+
+  const output = await build({
+    entryPoints: ['src/bedrock/chatbot/aiService.ts'], platform: 'node', format: 'esm',
+    bundle: true, packages: 'external', write: false, logLevel: 'silent', metafile: true,
+  });
+  assert.ok(Object.keys(output.metafile.inputs).some((name) => name.endsWith('src/bedrock/chatbot/aiService.ts')));
+  assert.match(output.outputFiles[0]!.text, /@google\/genai/);
 });

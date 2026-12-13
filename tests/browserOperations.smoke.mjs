@@ -33,7 +33,7 @@ try {
     await writeFile(path.join(world, 'db', 'CURRENT'), `${folder} database bytes\n`);
   }
   // Isolate dotenv, configuration and all runtime data from the checkout.
-  for (const name of ['index.html', 'demo.html', 'vite.config.ts', 'package.json', 'src', 'public', 'scripts', 'node_modules']) {
+  for (const name of ['index.html', 'vite.config.ts', 'package.json', 'src', 'public', 'scripts', 'node_modules']) {
     await symlink(path.join(root, name), path.join(directory, name));
   }
   const fixtureSource = path.join(directory, 'fixture.c');

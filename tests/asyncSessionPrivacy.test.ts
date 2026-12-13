@@ -8,9 +8,7 @@ import express, { type Request, type Response } from 'express';
 import { PanelAuthService, type PanelPrincipal } from '../src/auth.ts';
 import type { AuditLog } from '../src/audit.ts';
 import { SnapshotManagerError } from '../src/bedrock/snapshots.ts';
-import { PixelStudioAIError, type PixelStudioAIService } from '../src/pixelStudio/aiService.ts';
 import { createAuthRouter } from '../src/routes/auth.routes.ts';
-import { createPixelStudioRouter } from '../src/routes/pixelStudio.routes.ts';
 import { createServerRouter, type ServerRouteDependencies } from '../src/routes/server.routes.ts';
 import { StateStore } from '../src/state.ts';
 
@@ -131,51 +129,6 @@ test('delayed network, packs, settings, and privileged errors use the current se
   const snapshotResponse = await snapshot;
   assert.equal(snapshotResponse.status, 403);
   assert.equal((await snapshotResponse.text()).includes(PRIVATE), false, 'a typed admin error is not returned after demotion');
-});
-
-test('Pixel Studio generation rechecks both successful and failed responses after role changes', async (context) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'ncraft-pixel-session-'));
-  context.after(() => rm(directory, { recursive: true, force: true }));
-  const auth = new PanelAuthService(TOKEN, directory);
-  await auth.initialize();
-  const account = await createAccount(auth, 'pixel-operator', 'operator');
-  const matrixGate = gate();
-  const animationGate = gate();
-  const ai = {
-    async generateMatrix() { matrixGate.enter(); await matrixGate.wait; return { result: PRIVATE, provider: 'gemini' }; },
-    async generateAnimation() {
-      animationGate.enter(); await animationGate.wait;
-      throw new PixelStudioAIError('unavailable', PRIVATE);
-    },
-  } as unknown as PixelStudioAIService;
-  const app = express(); app.use(express.json()); app.use('/api/pixel-studio', createPixelStudioRouter(auth, ai));
-  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
-  context.after(() => new Promise<void>((resolve, reject) => {
-    server.closeAllConnections();
-    server.close((error) => error ? reject(error) : resolve());
-  }));
-  const address = server.address(); assert.ok(address && typeof address !== 'string');
-  const origin = `http://127.0.0.1:${address.port}`;
-  const post = (route: string) => fetch(`${origin}/api/pixel-studio/${route}`, {
-    method: 'POST', headers: { cookie: account.cookie, origin, 'content-type': 'application/json' }, body: '{}',
-  });
-
-  const matrix = post('generate');
-  await matrixGate.entered;
-  await auth.updateUserRole(account.user.id, 'viewer');
-  matrixGate.release();
-  const matrixResponse = await matrix;
-  assert.equal(matrixResponse.status, 403);
-  assert.equal((await matrixResponse.text()).includes(PRIVATE), false);
-
-  await auth.updateUserRole(account.user.id, 'operator');
-  const animation = post('animate');
-  await animationGate.entered;
-  await auth.deleteUser(account.user.id);
-  animationGate.release();
-  const animationResponse = await animation;
-  assert.equal(animationResponse.status, 401);
-  assert.equal((await animationResponse.text()).includes(PRIVATE), false);
 });
 
 test('owner account responses are withheld if the session is logged out during audit', async (context) => {
