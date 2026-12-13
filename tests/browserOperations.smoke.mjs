@@ -224,6 +224,7 @@ int main(void) {
   const viewerTarget = viewer.locator('.managed-world').filter({ hasText: 'Target fixture' });
   await viewerTarget.waitFor();
   assert.equal(await viewerTarget.getByRole('button', { name: 'Vérifier la reprise' }).isDisabled(), true);
+  assert.equal(await viewerTarget.getByRole('button', { name: 'Changer de monde' }).isDisabled(), true);
   const viewerPreflight = await viewer.evaluate(async id => (await fetch(`/api/server/worlds/${id}/resume-preflight`)).status, records[1].id);
   assert.equal(viewerPreflight, 403);
   await nav(viewer, 'Vue générale');
@@ -468,6 +469,145 @@ int main(void) {
   await admin.unroute('**/api/server/access/admins');
   await admin.close();
   console.log('PASS an in-flight privileged save response is discarded after role demotion');
+
+  // Use the real fixture server for stopped and running world switches. The
+  // response confirms configuration/startup, never actual loaded identity.
+  await writeFile(path.join(bedrock, 'fixture-mode'), 'normal');
+  await nav(owner, 'Mondes');
+  async function waitSwitchEnabled(name) {
+    await owner.waitForFunction(worldName => [...document.querySelectorAll('.managed-world')].some(card =>
+      card.textContent.includes(worldName) && [...card.querySelectorAll('button')].some(button => button.textContent.includes('Changer de monde') && !button.disabled)), name, { timeout: 20_000 });
+  }
+  const targetSwitch = owner.locator('.managed-world').filter({ hasText: 'Target fixture' }).getByRole('button', { name: 'Changer de monde' });
+  await waitSwitchEnabled('Target fixture');
+  let switchRequests = 0;
+  owner.on('request', request => { if (request.method() === 'POST' && /\/worlds\/[^/]+\/switch$/.test(request.url())) switchRequests++; });
+  await targetSwitch.click();
+  await owner.getByRole('alertdialog').getByRole('button', { name: 'Annuler' }).click();
+  await owner.getByRole('alertdialog').waitFor({ state: 'hidden' });
+  assert.equal(switchRequests, 0, 'cancelled switch must not be sent');
+  await targetSwitch.evaluate(button => { button.click(); button.click(); });
+  await owner.getByRole('alertdialog').waitFor({ state: 'visible' });
+  assert.equal(await owner.getByRole('alertdialog').count(), 1, 'switch confirmation is single-flight');
+  const selectedResponse = owner.waitForResponse(response => response.url().endsWith(`/worlds/${records[1].id}/switch`) && response.request().method() === 'POST');
+  await owner.getByRole('alertdialog').getByRole('button', { name: 'Changer de monde' }).click();
+  const selected = await selectedResponse;
+  assert.equal(selected.status(), 200);
+  assert.equal((await selected.json()).worldIdentityVerified, false);
+  await owner.getByText('Le monde effectivement chargé reste non vérifiable', { exact: false }).waitFor({ timeout: 15_000 });
+  assert.equal((await waitForStatus(owner, 'running')).state.activeConfig.levelName, 'fixture_target');
+  assert.equal(await readFile(path.join(bedrock, 'server.properties'), 'utf8'), properties.replace('level-name=fixture_active', 'level-name=fixture_target'));
+  assert.equal(switchRequests, 1);
+
+  await waitSwitchEnabled('Active fixture');
+  const backResponse = owner.waitForResponse(response => response.url().endsWith(`/worlds/${records[0].id}/switch`) && response.request().method() === 'POST');
+  await owner.locator('.managed-world').filter({ hasText: 'Active fixture' }).getByRole('button', { name: 'Changer de monde' }).click();
+  await owner.getByRole('alertdialog').getByRole('button', { name: 'Changer de monde' }).click();
+  assert.equal((await backResponse).status(), 200);
+  assert.equal((await waitForStatus(owner, 'running')).state.activeConfig.levelName, config.levelName);
+  assert.equal(await readFile(path.join(bedrock, 'server.properties'), 'utf8'), properties);
+  assert.equal(await readFile(path.join(bedrock, 'worlds', 'fixture_target', 'db', 'CURRENT'), 'utf8'), 'fixture_target database bytes\n');
+  assert.equal(await readFile(path.join(bedrock, 'worlds', config.levelName, 'db', 'CURRENT'), 'utf8'), 'fixture_active database bytes\n');
+  console.log('PASS confirmed stopped/running switches, cancellation, single-flight, and unverified world identity');
+
+  await waitSwitchEnabled('Target fixture');
+  await owner.route('**/api/server/worlds/*/switch', route => route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({
+    configurationApplied: true, startupConfirmed: true, worldIdentityVerified: false, world: { id: records[1].id, name: records[1].name, version: config.version },
+  }) }));
+  await targetSwitch.click();
+  await owner.getByRole('alertdialog').getByRole('button', { name: 'Changer de monde' }).click();
+  await owner.getByRole('alert').getByText('Résultat du changement non confirmé', { exact: false }).waitFor({ timeout: 15_000 });
+  assert.equal((await currentStatus(owner)).state.activeConfig.levelName, config.levelName);
+  await owner.unroute('**/api/server/worlds/*/switch');
+  await owner.getByRole('button', { name: 'Fermer le message' }).click();
+  console.log('PASS an accepted-only switch response cannot produce a completed-switch message');
+
+  // An already-admitted switch may finish after demotion; its delayed response
+  // must not repopulate the new viewer session with a success notice.
+  const createdOperator = await owner.evaluate(async ({ password }) => {
+    const response = await fetch('/api/auth/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'switch-operator', password, role: 'operator' }) });
+    return { status: response.status, body: await response.json() };
+  }, { password });
+  assert.equal(createdOperator.status, 201);
+  const operator = await makePage();
+  await login(operator, 'switch-operator', password);
+  await nav(operator, 'Mondes');
+  const operatorSwitch = operator.locator('.managed-world').filter({ hasText: 'Target fixture' }).getByRole('button', { name: 'Changer de monde' });
+  await operator.waitForFunction(() => [...document.querySelectorAll('.managed-world')].some(card => card.textContent.includes('Target fixture')
+    && [...card.querySelectorAll('button')].some(button => button.textContent.includes('Changer de monde') && !button.disabled)), null, { timeout: 20_000 });
+  let releaseSwitch; let markSwitchHeld;
+  const switchHeld = new Promise(resolve => { markSwitchHeld = resolve; });
+  const resumeSwitch = new Promise(resolve => { releaseSwitch = resolve; });
+  await operator.route('**/api/server/worlds/*/switch', async route => {
+    try {
+      const response = await route.fetch();
+      const body = await response.text();
+      if (response.status() !== 200) throw new Error(`Fixture switch failed: ${response.status()} ${body}`);
+      markSwitchHeld();
+      await resumeSwitch;
+      await route.fulfill({ response, body }).catch(() => undefined);
+    } catch (error) { markSwitchHeld(error); }
+  });
+  await operatorSwitch.click();
+  await operator.getByRole('alertdialog').getByRole('button', { name: 'Changer de monde' }).click();
+  const heldSwitchResult = await Promise.race([switchHeld, delay(15_000).then(() => new Error('Timed out waiting for switch response'))]);
+  if (heldSwitchResult instanceof Error) throw heldSwitchResult;
+  const demotedOperator = await owner.evaluate(async id => (await fetch(`/api/auth/users/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role: 'viewer' }) })).status, createdOperator.body.user.id);
+  assert.equal(demotedOperator, 200);
+  await operator.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await operator.locator('.live-profile small').getByText('viewer', { exact: true }).waitFor({ timeout: 15_000 });
+  releaseSwitch();
+  await delay(700);
+  assert.equal(await operator.getByText('Sélection enregistrée et démarrage signalé', { exact: false }).count(), 0);
+  await operator.unroute('**/api/server/worlds/*/switch');
+  await operator.close();
+  await waitSwitchEnabled('Active fixture');
+  const afterDemotion = owner.waitForResponse(response => response.url().endsWith(`/worlds/${records[0].id}/switch`) && response.request().method() === 'POST');
+  await owner.locator('.managed-world').filter({ hasText: 'Active fixture' }).getByRole('button', { name: 'Changer de monde' }).click();
+  await owner.getByRole('alertdialog').getByRole('button', { name: 'Changer de monde' }).click();
+  assert.equal((await afterDemotion).status(), 200);
+  assert.equal((await waitForStatus(owner, 'running')).state.activeConfig.levelName, config.levelName);
+  console.log('PASS a completed switch response is discarded after operator demotion');
+
+  // A fixture that never signals readiness leaves the marker in place. The UI
+  // must allow a manual stop, require admin confirmation of external processes,
+  // and never claim recovery on a cancelled confirmation.
+  await writeFile(path.join(bedrock, 'fixture-mode'), 'hang');
+  await waitSwitchEnabled('Target fixture');
+  const unreadyResponse = owner.waitForResponse(response => response.url().endsWith(`/worlds/${records[1].id}/switch`) && response.request().method() === 'POST');
+  await targetSwitch.click();
+  await owner.getByRole('alertdialog').getByRole('button', { name: 'Changer de monde' }).click();
+  const unready = await unreadyResponse;
+  assert.equal(unready.status(), 409);
+  assert.equal((await unready.json()).recoveryRequired, true);
+  await owner.getByText('Changement interrompu ou non confirmé', { exact: false }).waitFor({ timeout: 15_000 });
+  const recoverButton = owner.getByRole('button', { name: 'Restaurer la configuration précédente' });
+  assert.equal(await recoverButton.isDisabled(), true, 'the panel-owned child must be stopped first');
+  await nav(owner, 'Vue générale');
+  await owner.waitForFunction(() => [...document.querySelectorAll('.nc-identity-deck button')].some(button => button.textContent.trim() === 'Arrêter' && !button.disabled), null, { timeout: 15_000 });
+  const manualStop = owner.waitForResponse(response => response.url().endsWith('/api/server/stop') && response.request().method() === 'POST');
+  await owner.locator('.nc-identity-deck').getByRole('button', { name: 'Arrêter', exact: true }).click();
+  await owner.getByRole('alertdialog').getByRole('button', { name: 'Arrêter Bedrock' }).click();
+  assert.equal((await manualStop).status(), 200);
+  await waitForStatus(owner, 'stopped');
+  await nav(owner, 'Mondes');
+  await owner.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent.includes('Restaurer la configuration précédente') && !button.disabled), null, { timeout: 15_000 });
+  let recoverRequests = 0;
+  owner.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/world-switch/recover')) recoverRequests++; });
+  await recoverButton.click();
+  await owner.getByRole('alertdialog').getByText('processus externes ou orphelins', { exact: false }).waitFor();
+  await owner.getByRole('alertdialog').getByRole('button', { name: 'Annuler' }).click();
+  await owner.getByRole('alertdialog').waitFor({ state: 'hidden' });
+  assert.equal(recoverRequests, 0);
+  await recoverButton.click();
+  const recoveredResponse = owner.waitForResponse(response => response.url().endsWith('/world-switch/recover') && response.request().method() === 'POST');
+  await owner.getByRole('alertdialog').getByRole('button', { name: 'Tous les processus sont arrêtés · restaurer' }).click();
+  assert.equal((await recoveredResponse).status(), 200);
+  await owner.getByText('Configuration précédente restaurée ; Bedrock reste arrêté', { exact: false }).waitFor({ timeout: 15_000 });
+  assert.equal((await currentStatus(owner)).worldSwitchRecoveryRequired, false);
+  assert.equal(await readFile(path.join(bedrock, 'server.properties'), 'utf8'), properties);
+  assert.equal(await readFile(path.join(bedrock, 'worlds', 'fixture_target', 'db', 'CURRENT'), 'utf8'), 'fixture_target database bytes\n');
+  console.log('PASS interrupted switch requires manual stop and explicit external-process recovery confirmation');
 
   // Exercise the actual server.ts SIGTERM ordering while a real HTTP restart
   // is blocked waiting for the fixture child. Cancellation must release it

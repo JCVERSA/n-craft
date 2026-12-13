@@ -1,6 +1,6 @@
 # Phase 3C — frontend feature-parity checklist
 
-This is the historical 3C checkpoint. For the subsequent 3D restart, validation-only world preflight and local note, see [Phase 3D](PHASE_3D_OPERATIONS.md); a safe completed world switch remains outstanding.
+This is the historical 3C checkpoint. For subsequent restart and preflight work, see [Phase 3D](PHASE_3D_OPERATIONS.md); for current same-version selection, explicit recovery and the limits of world-identity verification, see [Phase 3E](PHASE_3E_OPERATIONS.md).
 
 Reference: `JCVERSA/ncrafto@444e0c63d6da680c2118d3981a0a01fd1b2b4dda`. Recovery base: `n-craft@74c2063831a75fa1dbd353a5b259d0c36bde248d`, preserved beneath backup commit `b6dbeffbbd9c686c37a47eccb683a803d330da4e`. The reference is a simulated prototype; its `App`, simulation state, demo login and role picker are not imported into the authenticated app. Phase 3C adapts its sidebar, status beacon, notched identity deck, telemetry cells, spotlight cards, joined expanders, empty states, calendar, motion primitives and responsive bento navigation. The existing header, hash routing and real panels are adapted rather than replaced with a second application. French live-panel copy and Pixel Studio are retained.
 

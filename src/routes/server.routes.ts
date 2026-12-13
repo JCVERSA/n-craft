@@ -11,8 +11,9 @@ import {
   redactWorldForRole,
   type PanelAuthService,
 } from '../auth.ts';
-import { DeployInProgressError, DeployPipeline, ServerNotInstalledError, ServerNotReadyError, ServerRunningError } from '../bedrock/deployPipeline.ts';
+import { DeployInProgressError, DeployPipeline, ServerNotInstalledError, ServerNotReadyError, ServerRunningError, WorldSwitchRecoveryError } from '../bedrock/deployPipeline.ts';
 import { ConfigurationError, validateDeployConfiguration } from '../bedrock/configWriter.ts';
+import { CurrentWorldPreflightError } from '../bedrock/currentWorldPreflight.ts';
 import { BedrockConsole, BedrockStartTimeoutError, BedrockStopTimeoutError } from '../bedrock/console.ts';
 import type { BedrockRestartScheduler } from '../bedrock/scheduler.ts';
 import type { StateStore } from '../state.ts';
@@ -276,6 +277,8 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
         system: redactSystem(system, principal?.role),
         serverDirectory: hasMinimumRole(principal.role, 'admin') ? dependencies.pipeline.serverDirectoryPath : 'Répertoire réservé aux administrateurs',
         deployBusy: dependencies.pipeline.isRunning,
+        lifecycleBusy: Boolean(dependencies.pipeline.isOperationActive),
+        worldSwitchRecoveryRequired: Boolean(dependencies.pipeline.isWorldSwitchRecoveryRequired),
         scheduler: (() => {
           const scheduler = dependencies.scheduler.getSnapshot();
           return hasMinimumRole(principal?.role, 'admin') ? scheduler : { ...scheduler, error: hiddenDetails(scheduler.error) };
@@ -406,6 +409,58 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       response.status(500).json({ error: 'Impossible de vérifier ce monde sans modification.' });
     }
   });
+
+  router.post('/worlds/:id/switch', requireOperator, requireSameOrigin, exclusiveConfiguration(async (request, response) => {
+    if (request.body?.confirm !== 'SWITCH_BEDROCK_WORLD') {
+      response.status(400).json({ error: 'Confirme explicitement le changement de monde.' }); return;
+    }
+    const phase = dependencies.scheduler.getSnapshot().phase;
+    if (phase === 'countdown' || phase === 'restarting') {
+      response.status(409).json({ error: 'Un redémarrage planifié est en cours.' }); return;
+    }
+    try {
+      const world = await dependencies.pipeline.switchWorld(request.params.id);
+      await audit(request, 'world-switch-configured', `Configuration du monde ${world.id} appliquée et démarrage signalé ; identité chargée non vérifiée.`);
+      if (!currentPrincipal(request, response, 'operator')) return;
+      const state = dependencies.state.getSnapshot();
+      const target = dependencies.worldManager.getWorld(world.id);
+      if (!dependencies.bedrockConsole.isReady || dependencies.bedrockConsole.pid === null
+        || state.server.status !== 'running' || state.server.pid !== dependencies.bedrockConsole.pid
+        || state.activeConfig?.levelName !== target.folder || state.activeConfig.version !== target.version) {
+        throw new Error('Le nouvel état ne peut plus être confirmé.');
+      }
+      response.json({ configurationApplied: true, startupConfirmed: true, worldIdentityVerified: false, world });
+    } catch (error) {
+      await audit(request, 'world-switch-failed', 'Changement de monde non confirmé ; vérifier la configuration et le processus.');
+      if (!currentPrincipal(request, response, 'operator')) return;
+      if (error instanceof WorldSwitchRecoveryError) {
+        response.status(409).json({ error: error.message, recoveryRequired: true }); return;
+      }
+      if (error instanceof WorldManagerError) { response.status(error.statusCode).json({ error: error.message }); return; }
+      if (error instanceof DeployInProgressError || error instanceof ServerNotReadyError || error instanceof ServerNotInstalledError
+        || error instanceof CurrentWorldPreflightError || error instanceof ConfigurationError) {
+        response.status(409).json({ error: error.message }); return;
+      }
+      const timeout = error instanceof BedrockStartTimeoutError || error instanceof BedrockStopTimeoutError;
+      response.status(timeout ? 504 : 502).json({ error: 'Changement non confirmé. Vérifie l’état et la configuration avant de réessayer.' });
+    }
+  }));
+
+  router.post('/world-switch/recover', requireAdmin, requireSameOrigin, exclusiveConfiguration(async (request, response) => {
+    if (request.body?.confirm !== 'ALL_BEDROCK_PROCESSES_STOPPED') {
+      response.status(400).json({ error: 'Confirme avoir arrêté et vérifié tous les processus Bedrock de cette installation.' }); return;
+    }
+    try {
+      await dependencies.pipeline.recoverWorldSwitch();
+      await audit(request, 'world-switch-recovered', 'Configuration précédente restaurée après confirmation manuelle ; Bedrock reste arrêté.');
+      if (!currentPrincipal(request, response, 'admin')) return;
+      response.json({ recovered: true, serverStarted: false });
+    } catch (error) {
+      await audit(request, 'world-switch-recovery-failed', 'Restauration non confirmée ; inspection manuelle requise.');
+      if (!currentPrincipal(request, response, 'admin')) return;
+      response.status(409).json({ error: visibleUnexpectedError(request, error, 'Restauration impossible ; inspection manuelle requise.') });
+    }
+  }));
 
   router.get('/worlds/:id/packs', async (request, response) => {
     try {
@@ -1008,6 +1063,9 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       if (currentConfig?.version) allowedVersions.add(currentConfig.version);
       const input = preserveAdminXuids(request.body?.config, currentConfig?.adminXuids, principal?.role);
       const config = validateDeployConfiguration(input, allowedVersions);
+      if (currentConfig && config.levelName !== currentConfig.levelName) {
+        throw new WorldManagerError('Le dossier du monde ne peut pas être changé par les réglages ; utilise « Changer de monde » dans Mondes.', 409);
+      }
       const activeWorld = currentConfig
         ? dependencies.worldManager.findByVersionAndFolder(currentConfig.version, currentConfig.levelName)
         : null;
@@ -1097,15 +1155,16 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       }
       const requestedName = typeof request.body?.config?.levelName === 'string' ? request.body.config.levelName : '';
       const selection = parseWorldSelection(request.body?.world, requestedName);
+      // Existing worlds must never use this older accepted-before-start path:
+      // it has neither the switch journal nor rollback safeguards.
+      if (selection.mode === 'existing') {
+        response.status(409).json({ error: 'Utilise « Changer de monde » dans Mondes pour sélectionner un monde existant de la version installée.' });
+        return;
+      }
       const currentConfig = dependencies.state.getSnapshot().activeConfig;
-      const existingTargetWorld = selection.mode === 'existing' ? dependencies.worldManager.getWorld(selection.id) : null;
-      const baselineAdmins = existingTargetWorld?.configuration?.adminXuids ?? currentConfig?.adminXuids;
-      const input = preserveAdminXuids(request.body?.config, baselineAdmins, principal?.role);
+      const input = preserveAdminXuids(request.body?.config, currentConfig?.adminXuids, principal?.role);
       const config = validateDeployConfiguration(input, dependencies.catalog.allowedVersionIds());
       const resolved = await dependencies.worldManager.resolveForDeployment(config, selection);
-      if (selection.mode === 'existing') {
-        await dependencies.snapshots.createSnapshot(resolved.worldId, 'before-deploy');
-      }
       await dependencies.recovery.prepareManualStart();
       if (currentConfig?.version === resolved.configuration.version) {
         dependencies.pipeline.startExisting(resolved.configuration);
@@ -1193,6 +1252,7 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
 
   router.post('/start', requireSameOrigin, exclusiveConfiguration(async (_request, response) => {
     try {
+      if (dependencies.pipeline.isRunning || dependencies.pipeline.isShuttingDown) throw new DeployInProgressError();
       if (dependencies.bedrockConsole.isRunning || dependencies.state.getSnapshot().server.status === 'running') {
         response.status(409).json({ error: 'Bedrock est déjà en ligne.' });
         return;

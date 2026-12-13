@@ -15,6 +15,36 @@ export class CurrentWorldPreflightError extends Error {
  * point-in-time check; it does not establish the world Bedrock actually loaded
  * and cannot prevent an external writer from changing the file afterwards.
  */
+export function selectWorldInProperties(properties: string, expectedLevelName: string, targetLevelName: string): string {
+  if (/\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(properties)) {
+    throw new CurrentWorldPreflightError('server.properties contient une syntaxe ambiguë.');
+  }
+  // Escaped keys and continued lines can be interpreted differently by
+  // properties parsers. Refuse rather than overlooking a second level-name.
+  for (const line of properties.split(/\r?\n/)) {
+    const trimmed = line.trimStart();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('!')) continue;
+    const key = trimmed.split(/[=:\t ]/, 1)[0]!;
+    const trailingSlashes = /\\+$/.exec(line)?.[0].length ?? 0;
+    if (key.includes('\\') || trailingSlashes % 2 === 1) {
+      throw new CurrentWorldPreflightError('server.properties contient une syntaxe ambiguë.');
+    }
+  }
+  const lines = properties.split(/(\r?\n)/);
+  const indexes = lines.flatMap((line, index) => /^[ \t\uFEFF]*level-name(?=[ \t:=]|$)/.test(line) ? [index] : []);
+  const index = indexes.length === 1 ? indexes[0]! : -1;
+  const match = index >= 0 ? /^([ \t]*level-name[ \t]*=[ \t]*)(.*?)([ \t]*)$/.exec(lines[index]!) : null;
+  if (!match || match[2] !== expectedLevelName) {
+    throw new CurrentWorldPreflightError('Le level-name de server.properties est absent, ambigu ou différent de la configuration active.');
+  }
+  if (!targetLevelName || targetLevelName.trim() !== targetLevelName || targetLevelName.length > 64
+    || targetLevelName === '.' || targetLevelName === '..' || /[\\/#!=:\x00-\x1f\x7f-\x9f\u2028\u2029\uFEFF]/.test(targetLevelName)) {
+    throw new CurrentWorldPreflightError('Le nom du monde cible ne peut pas être représenté sûrement.');
+  }
+  lines[index] = `${match[1]}${targetLevelName}${match[3]}`;
+  return lines.join('');
+}
+
 export async function assertCurrentWorldConfiguration(serverDirectory: string, expectedLevelName: string): Promise<void> {
   let properties: string;
   try {
@@ -22,12 +52,7 @@ export async function assertCurrentWorldConfiguration(serverDirectory: string, e
   } catch {
     throw new CurrentWorldPreflightError('server.properties est absent ou non sûr ; comparaison impossible.');
   }
-  if (/\r(?!\n)/.test(properties)) throw new CurrentWorldPreflightError('server.properties contient une syntaxe ambiguë.');
-  const candidates = properties.split(/\r?\n/).filter((line) => /^[ \t\uFEFF]*level-name(?=[ \t:=]|$)/.test(line));
-  const match = candidates.length === 1 ? /^[ \t]*level-name[ \t]*=[ \t]*(.*?)[ \t]*$/.exec(candidates[0]!) : null;
-  if (!match || match[1] !== expectedLevelName) {
-    throw new CurrentWorldPreflightError('Le level-name de server.properties est absent, ambigu ou différent de la configuration active.');
-  }
+  selectWorldInProperties(properties, expectedLevelName, expectedLevelName);
 }
 
 /**

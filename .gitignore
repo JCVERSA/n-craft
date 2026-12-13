@@ -16,6 +16,8 @@ coverage/
 
 # Runtime data; keep the manually curated catalogue in Git.
 data/state.json
+data/.ncraft-world-switch.pending.json
+data/..ncraft-world-switch.pending.json.ncraft-*.tmp
 data/.ncraft-runtime-settings.json
 data/.ncraft-runtime-*.tmp
 data/bedrock-chatbot/

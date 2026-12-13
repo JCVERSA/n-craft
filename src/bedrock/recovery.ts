@@ -40,6 +40,8 @@ export class BedrockRecoveryManager {
   private timer: NodeJS.Timeout | null = null;
   private stableTimer: NodeJS.Timeout | null = null;
   private activeAttempt: Promise<void> | null = null;
+  private retryAfterAttempt: string | null = null;
+  private cancellationGeneration = 0;
   private persistQueue: Promise<void> = Promise.resolve();
   private shuttingDown = false;
 
@@ -75,6 +77,12 @@ export class BedrockRecoveryManager {
   start(): void {
     if (this.shuttingDown || !this.startupPending) return;
     this.startupPending = false;
+    if (this.pipeline.isWorldSwitchRecoveryRequired) {
+      this.phase = 'exhausted';
+      this.lastError = 'Reprise automatique bloquée : inspecte les processus et restaure le changement de monde interrompu.';
+      void this.persist().catch(() => undefined);
+      return;
+    }
     if (!this.state.getSnapshot().activeConfig) {
       this.phase = 'exhausted';
       this.lastError = 'Reprise au démarrage ignorée : aucun déploiement Bedrock valide n’est enregistré.';
@@ -168,7 +176,7 @@ export class BedrockRecoveryManager {
   }
 
   private readonly handleProcessExit = (event: { wasReady: boolean; intentional?: boolean }) => {
-    if (this.shuttingDown || event.intentional || !event.wasReady) return;
+    if (this.shuttingDown || event.intentional || !event.wasReady || this.pipeline.isWorldSwitchRecoveryRequired) return;
     const server = this.state.getSnapshot().server;
     if (!server.desiredRunning || !this.settings.restartAfterCrash) return;
     if (this.stableTimer) clearTimeout(this.stableTimer);
@@ -183,7 +191,10 @@ export class BedrockRecoveryManager {
   };
 
   private scheduleAttempt(reason: string): void {
-    if (this.shuttingDown || this.timer || this.activeAttempt) return;
+    if (this.shuttingDown || this.timer) return;
+    // An already-ready child can exit while the previous attempt is still
+    // finalizing its state. Queue that crash instead of silently losing it.
+    if (this.activeAttempt) { this.retryAfterAttempt = reason; return; }
     if (this.attempts >= this.settings.maxAttempts) {
       this.phase = 'exhausted';
       this.lastError = `${reason} Limite de reprises automatiques atteinte.`;
@@ -204,15 +215,41 @@ export class BedrockRecoveryManager {
         console.error(`[recovery] Unhandled recovery error: ${(error as Error).message}`);
       }).finally(() => {
         if (this.activeAttempt === operation) this.activeAttempt = null;
+        const retry = this.retryAfterAttempt;
+        this.retryAfterAttempt = null;
+        if (retry && this.state.getSnapshot().server.desiredRunning) this.scheduleAttempt(retry);
       });
     }, delaySeconds * 1000);
     this.timer.unref?.();
   }
 
   private async performAttempt(): Promise<void> {
+    const generation = this.cancellationGeneration;
     if (this.shuttingDown || !this.state.getSnapshot().server.desiredRunning) {
       this.phase = 'idle';
       this.nextAttemptAt = null;
+      await this.persist();
+      return;
+    }
+    if (this.pipeline.isWorldSwitchRecoveryRequired) {
+      this.phase = 'exhausted';
+      this.nextAttemptAt = null;
+      this.lastError = 'Reprise automatique bloquée : le changement de monde doit être inspecté et restauré.';
+      await this.persist();
+      return;
+    }
+    if (this.bedrockConsole.isRunning) {
+      this.phase = 'idle';
+      this.nextAttemptAt = null;
+      this.lastError = 'Reprise ignorée : un processus Bedrock est déjà présent.';
+      await this.persist();
+      return;
+    }
+    if (this.pipeline.isRunning) {
+      this.phase = 'idle';
+      this.nextAttemptAt = null;
+      this.lastError = 'Reprise différée pendant une opération Bedrock.';
+      this.retryAfterAttempt = 'Reprise différée pendant une opération Bedrock.';
       await this.persist();
       return;
     }
@@ -228,13 +265,29 @@ export class BedrockRecoveryManager {
     this.nextAttemptAt = null;
     this.lastError = `Tentative de reprise ${this.attempts}/${this.settings.maxAttempts}.`;
     await this.persist();
+    // Settings or a manual action may cancel recovery while persistence is in
+    // progress. Never launch a child after that cancellation has completed.
+    if (this.shuttingDown || generation !== this.cancellationGeneration || !this.state.getSnapshot().server.desiredRunning) {
+      if (this.phase === 'starting') { this.phase = 'idle'; await this.persist(); }
+      return;
+    }
     try {
       if (!this.state.getSnapshot().activeConfig) throw new Error('Aucune configuration Bedrock installée.');
       this.pipeline.startExisting();
-      await this.waitForAttemptResult();
+      await this.waitForAttemptResult(generation);
+      if (this.shuttingDown || generation !== this.cancellationGeneration || !this.state.getSnapshot().server.desiredRunning) {
+        if (this.phase === 'starting') { this.phase = 'idle'; await this.persist(); }
+        return;
+      }
       this.phase = 'idle';
       this.lastError = null;
       await this.persist();
+      if (this.shuttingDown || generation !== this.cancellationGeneration || !this.state.getSnapshot().server.desiredRunning) return;
+      const readyState = this.state.getSnapshot().server;
+      if (!this.bedrockConsole.isReady || this.bedrockConsole.pid === null
+        || readyState.status !== 'running' || readyState.pid !== this.bedrockConsole.pid) {
+        throw new Error('Bedrock a quitté pendant la finalisation de la reprise.');
+      }
       if (this.stableTimer) clearTimeout(this.stableTimer);
       this.stableTimer = setTimeout(() => {
         this.stableTimer = null;
@@ -248,6 +301,10 @@ export class BedrockRecoveryManager {
       console.info(`[recovery] Bedrock recovered; attempts will reset after ${Math.round(STABLE_WINDOW_MS / 60_000)} stable minutes.`);
       return;
     } catch (error) {
+      if (this.shuttingDown || generation !== this.cancellationGeneration) {
+        if (this.phase === 'starting') { this.phase = 'idle'; await this.persist(); }
+        return;
+      }
       this.lastError = (error as Error).message || 'Échec de la tentative de reprise Bedrock.';
       if (this.attempts >= this.settings.maxAttempts) {
         this.phase = 'exhausted';
@@ -257,14 +314,17 @@ export class BedrockRecoveryManager {
         this.phase = 'idle';
       }
       await this.persist();
+      if (this.shuttingDown || generation !== this.cancellationGeneration) return;
       console.warn(`[recovery] ${this.lastError}`);
       if (this.phase !== 'exhausted' && this.state.getSnapshot().server.desiredRunning) {
-        this.scheduleAttempt('Une nouvelle reprise sera tentée après le délai exponentiel configuré.');
+        // The active attempt is cleared in the timer's finally handler before
+        // scheduling; scheduling here would silently discard the retry.
+        this.retryAfterAttempt = 'Une nouvelle reprise sera tentée après le délai exponentiel configuré.';
       }
     }
   }
 
-  private waitForAttemptResult(): Promise<void> {
+  private waitForAttemptResult(generation: number): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let finished = false;
       let poll: NodeJS.Timeout;
@@ -281,14 +341,20 @@ export class BedrockRecoveryManager {
         else resolve();
       };
       const onChange = () => {
-        if (this.shuttingDown) {
-          finish(new Error('Reprise automatique annulée par l’arrêt du panneau.'));
+        if (this.shuttingDown || generation !== this.cancellationGeneration) {
+          // This cancels monitoring and retries, not a start already admitted
+          // by the lifecycle pipeline; that operation retains its reservation.
+          finish(new Error('Reprise automatique annulée.'));
           return;
         }
         const snapshot = this.state.getSnapshot();
-        if (snapshot.server.status === 'running' && this.bedrockConsole.isReady) {
+        if (!snapshot.server.desiredRunning) {
+          finish(new Error('Reprise automatique annulée par un arrêt manuel.'));
+        } else if (!this.pipeline.isRunning && snapshot.server.status === 'running' && this.bedrockConsole.isReady
+          && this.bedrockConsole.pid !== null && snapshot.server.pid === this.bedrockConsole.pid) {
           finish();
-        } else if (!this.pipeline.isRunning && snapshot.server.status === 'failed' && !this.bedrockConsole.isRunning) {
+        } else if (!this.pipeline.isRunning && (snapshot.server.status === 'failed' || snapshot.server.status === 'stopped') && !this.bedrockConsole.isRunning) {
+          // Pre-spawn failures leave the server stopped, not necessarily failed.
           finish(new Error(snapshot.server.error || snapshot.pipeline.error || 'Le serveur n’a pas démarré.'));
         }
       };
@@ -301,7 +367,11 @@ export class BedrockRecoveryManager {
   }
 
   private cancelWaitingAttempt(): void {
+    this.cancellationGeneration += 1;
     if (this.timer) clearTimeout(this.timer);
+    if (this.stableTimer) clearTimeout(this.stableTimer);
+    this.stableTimer = null;
+    this.retryAfterAttempt = null;
     this.timer = null;
     this.nextAttemptAt = null;
     if (this.phase === 'waiting') this.phase = 'idle';

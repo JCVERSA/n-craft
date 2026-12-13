@@ -217,7 +217,11 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
     worlds: [world],
     worldsLoad: 'ready' as const,
     activeWorld: world,
+    installedVersion: world.version,
     startDisabled: false,
+    switchLocked: false,
+    recoveryRequired: false,
+    recoveryDisabled: false,
     worldManagerError: '',
     resumePreflight: null,
     worldVersionOptions: [{ value: '1.21.130.4', label: 'BDS 1.21.130.4' }],
@@ -247,6 +251,8 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
     onChooseNewWorld: () => undefined,
     onChooseWorld: () => undefined,
     onValidateResume: () => undefined,
+    onSwitchWorld: () => undefined,
+    onRecoverWorldSwitch: () => undefined,
     onStartServer: () => undefined,
     onExportWorld: () => undefined,
     onStartRenameWorld: () => undefined,
@@ -301,7 +307,21 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
   }));
   assert.match(preflightMarkup, /Vérifier la reprise/);
   assert.match(preflightMarkup, /Aucun monde n’a été sélectionné ni chargé/);
-  assert.match(preflightMarkup, /ne confirme pas le chargement/);
+  assert.match(preflightMarkup, /ne confirme pas le monde réellement chargé/);
+  assert.match(preflightMarkup, /Changer de monde/);
+  assert.doesNotMatch(preflightMarkup, /Configurer la reprise/);
+
+  const disabledSwitch = renderToStaticMarkup(h(WorldsPanel, {
+    ...baseProps, activeWorld: undefined, canOperate: false, canAdmin: false, configurationLocked: true,
+    installedVersion: '0.0.0.0', recoveryRequired: true,
+  }));
+  assert.match(disabledSwitch, /<button[^>]*disabled=""[^>]*>(?:(?!<\/button>)[\s\S])*Changer de monde<\/button>/);
+  assert.match(disabledSwitch, /vérifier tous les processus externes/);
+  assert.doesNotMatch(disabledSwitch, />Restaurer la configuration précédente<\/button>/);
+  const adminRecovery = renderToStaticMarkup(h(WorldsPanel, {
+    ...baseProps, canOperate: true, canAdmin: true, configurationLocked: true, recoveryRequired: true,
+  }));
+  assert.match(adminRecovery, />Restaurer la configuration précédente<\/button>/);
 
   const failedMarkup = renderToStaticMarkup(h(WorldsPanel, {
     ...baseProps, worlds: [], worldsLoad: 'error', readyPackWorlds: [], activeWorld: undefined,

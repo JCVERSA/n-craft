@@ -69,7 +69,7 @@ export function ServerIdentityDeck({
                   <div className="min-w-0 flex-1 space-y-2">
                     <div className="flex flex-wrap items-center gap-2.5"><h1 className="nc-page-title">{title}</h1><NebulaStatus label={status.label} tone={status.tone} beaconVariant="chamfer" /></div>
                     <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#B8AED0]">
-                      <span>Monde <strong className="text-[#F3EEFC]">{worldName}</strong></span><span aria-hidden="true">·</span>
+                      <span>Monde configuré <strong className="text-[#F3EEFC]">{worldName}</strong></span><span aria-hidden="true">·</span>
                       <span className="font-mono">Durée <LiveUptime startedAt={server?.status === 'running' ? server.startedAt : null} /></span><span aria-hidden="true">·</span>
                       <span className="font-mono">{players ?? '—'} / {config?.maxPlayers ?? '—'} joueurs observés</span>
                     </p>

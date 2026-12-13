@@ -126,7 +126,7 @@ The default action moves the entire clone to a unique sibling backup and reports
 
 ## 6. Storage & Safety Invariants
 
-The [Phase 3D operations note](PHASE_3D_OPERATIONS.md) describes restart semantics, world-resume preflight and the remaining safe-switch blockers. These are in-process protections, not guarantees against external writers or host/storage failure.
+The [Phase 3D operations note](PHASE_3D_OPERATIONS.md) describes restart semantics and world-resume preflight; [Phase 3E](PHASE_3E_OPERATIONS.md) describes confirmed same-version selection and interrupted-switch recovery. These are in-process protections, not proof of loaded-world identity or guarantees against external writers, orphan processes or host/storage failure.
 
 1. **Non-destructive `BEDROCK_SERVER_DIR`**: `assertSafeServerDirectory` requires `path.basename(BEDROCK_SERVER_DIR) === 'server'`, forbids overlap with `DATA_DIR` or the repository root, and checks every ancestor against symlinks before mutating files.
 2. **Version-associated worlds**: New managed worlds receive a server-generated folder (`worlds/ncraft_<hex>`); legacy worlds may have other safe names or an unassigned version. The panel checks recorded version associations, but they do not independently prove which binary or world was loaded or prevent every form of LevelDB corruption.

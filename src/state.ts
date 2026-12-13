@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type {
   DeployConfiguration,
@@ -333,11 +334,19 @@ export class StateStore extends EventEmitter {
     const temporaryPath = `${this.filePath}.${randomUUID()}.tmp`;
     const write = this.writeQueue.then(async () => {
       await mkdir(path.dirname(this.filePath), { recursive: true });
+      let created = false;
       try {
-        await writeFile(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600 });
+        const file = await open(temporaryPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+        created = true;
+        try { await file.writeFile(serialized, 'utf8'); await file.sync(); } finally { await file.close(); }
         await rename(temporaryPath, this.filePath);
+        created = false;
+        // A later state update must not replace a durably committed world
+        // selection with an unsynced inode after the switch journal is cleared.
+        const directory = await open(path.dirname(this.filePath), constants.O_RDONLY | constants.O_DIRECTORY);
+        try { await directory.sync(); } finally { await directory.close(); }
       } catch (error) {
-        await rm(temporaryPath, { force: true }).catch(() => undefined);
+        if (created) await rm(temporaryPath, { force: true }).catch(() => undefined);
         throw error;
       }
     });

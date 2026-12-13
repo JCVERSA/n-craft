@@ -100,6 +100,7 @@ const pipeline = new DeployPipeline(
   undefined,
   worldManager,
 );
+await pipeline.initializeWorldSwitchRecovery();
 await worldManager.initialize(state.getSnapshot().activeConfig);
 const auth = new PanelAuthService(process.env.PANEL_TOKEN, dataDirectory);
 await auth.initialize();

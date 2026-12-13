@@ -106,13 +106,13 @@ export function DeployPanel({
         variant="deployment"
         eyebrow="DÉPLOIEMENT BEDROCK"
         title="Déployer Bedrock"
-        description="Choisis une build BDS et son dossier monde. Enregistrer les propriétés laisse Bedrock arrêté ; changer de version ou de monde demande un déploiement et un démarrage non encore confirmés."
+        description="Choisis une build BDS et crée un nouveau monde, ou enregistre les réglages de la configuration actuelle. Pour sélectionner un monde existant, utilise Mondes."
       />
       <section className="ncraft-workspace-grid ncraft-workspace-grid--single">
         <NetherCard
           title="Déployer un monde"
           eyebrow="VERSION ET RÉGLAGES BEDROCK"
-          description="Les propriétés peuvent être enregistrées sans redémarrer. Changer de version ou de monde lance un déploiement puis redémarre Bedrock."
+          description="Les propriétés peuvent être enregistrées sans redémarrer. Une création ou un changement de version demande le démarrage d’un nouveau monde, sans le confirmer."
           icon={Package}
           accent="magma"
           className="deploy-card"
@@ -122,8 +122,8 @@ export function DeployPanel({
               <div className="nether-callout nether-callout--success">
                 <ShieldCheck size={18} />
                 <div className="callout-copy">
-                  <strong>Mise à jour non destructive</strong>
-                  <span>Les réglages peuvent être enregistrés lorsque Bedrock est arrêté. Conserve des sauvegardes indépendantes avant toute opération.</span>
+                  <strong>Installation existante</strong>
+                  <span>Les réglages peuvent être enregistrés lorsque Bedrock est arrêté. Un changement de version crée un nouveau monde ; les anciens restent associés à leur version. Conserve des sauvegardes indépendantes.</span>
                 </div>
               </div>
             )}
@@ -194,12 +194,12 @@ export function DeployPanel({
                   >
                     <span className="world-choice-card__radio" aria-hidden="true" />
                     <span className="world-choice-card__copy"><strong>{world.name}</strong><small>Progression existante · BDS {world.version}</small></span>
-                    {world.lastUsedAt ? <span className="world-choice-card__meta">Repris</span> : <Database size={16} />}
+                    {world.lastUsedAt ? <span className="world-choice-card__meta">Historique</span> : <Database size={16} />}
                   </button>
                 ))}
               </div>
               {worldsForSelectedVersion.length === 0 && <p className="world-choice-note">Aucun monde prêt n’est associé à cette version exacte. Les mondes d’autres versions ne sont jamais proposés ici.</p>}
-              {selectedWorld && selectedWorld.version === configuration.version && <p className="world-choice-note"><ShieldCheck size={14} /> Le déploiement ciblera le dossier de « {selectedWorld.name} », sans confirmer le monde effectivement chargé. Les réglages modifiables seront appliqués ; la seed reste verrouillée. Vérifie tes sauvegardes.</p>}
+              {selectedWorld && selectedWorld.version === configuration.version && <p className="world-choice-note"><ShieldCheck size={14} /> Pour sélectionner « {selectedWorld.name} », utilise Changer de monde dans Mondes, sans confirmer le monde effectivement chargé. Les options enregistrées ici ne sont pas appliquées automatiquement ; la seed reste verrouillée.</p>}
             </fieldset>
 
             <div className="nether-form-grid">

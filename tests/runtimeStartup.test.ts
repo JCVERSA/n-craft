@@ -70,7 +70,13 @@ test('isolated startup applies staged settings, honors host overrides and detect
     return { get, put };
   };
   let api = await launch(true);
-  assert.equal(parseStatusResponse(await api.get('status')).tunnelProvider, 'portwarp');
+  const status = await api.get('status');
+  assert.equal(parseStatusResponse(status).tunnelProvider, 'portwarp');
+  assert.throws(() => parseStatusResponse({ ...status, lifecycleBusy: 'false' }));
+  assert.throws(() => parseStatusResponse({ ...status, worldSwitchRecoveryRequired: true, lifecycleBusy: undefined }));
+  assert.throws(() => parseStatusResponse({ ...status, deployBusy: false, lifecycleBusy: true }));
+  assert.throws(() => parseStatusResponse({ ...status, deployBusy: false, worldSwitchRecoveryRequired: true, lifecycleBusy: false }));
+  assert.doesNotThrow(() => parseStatusResponse({ ...status, deployBusy: true, worldSwitchRecoveryRequired: true, lifecycleBusy: false }));
   assert.ok(parseVersionList(await api.get('versions')).versions.length > 0);
   assert.deepEqual(parseWorldList(await api.get('worlds')).worlds, []);
   assert.ok(!(await api.get('settings/runtime')).externallyConfigured.includes('TUNNEL_PROVIDER'));

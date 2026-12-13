@@ -1,15 +1,18 @@
 import { chmod, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { BedrockConsole } from './console.ts';
 import { downloadBedrockArchive } from './download.ts';
 import { extractZipSafely } from './extractArchive.ts';
-import { ConfigurationError, updateBedrockConfiguration, writeBedrockConfiguration } from './configWriter.ts';
+import { ConfigurationError, updateBedrockConfiguration, validateDeployConfiguration, writeBedrockConfiguration } from './configWriter.ts';
 import { writeAdvancedBedrockSettings } from './advancedSettings.ts';
 import { getMaxArchiveBytes } from './limits.ts';
 import { mergeBedrockRelease } from './installRelease.ts';
 import { BedrockRuntimeDependencies, type BedrockRuntimeSupport } from './runtimeDependencies.ts';
-import { assertConfiguredWorldTree, assertCurrentWorldConfiguration } from './currentWorldPreflight.ts';
+import { assertConfiguredWorldTree, assertCurrentWorldConfiguration, selectWorldInProperties } from './currentWorldPreflight.ts';
+import { readSafeTextFile, replaceSafeTextFile } from '../safeTextFile.ts';
+import { WorldSwitchCompletionUncertainError, WorldSwitchJournalStore, syncDirectory, syncStateFile, type WorldSwitchJournal } from './worldSwitchJournal.ts';
 import { SystemInspector } from '../preflight.ts';
 import { StateStore } from '../state.ts';
 import type { DeployConfiguration, PipelineStep, VersionEntry } from '../types/backend.ts';
@@ -40,6 +43,13 @@ export class ServerNotReadyError extends Error {
   constructor() {
     super('Bedrock doit être en ligne et prêt avant de pouvoir être redémarré.');
     this.name = 'ServerNotReadyError';
+  }
+}
+
+export class WorldSwitchRecoveryError extends Error {
+  constructor() {
+    super('Changement de monde non résolu : inspecte les processus et restaure la configuration avant toute autre opération.');
+    this.name = 'WorldSwitchRecoveryError';
   }
 }
 
@@ -96,6 +106,8 @@ export class DeployPipeline {
   private readonly serverDirectory: string;
   private readonly stopTimeoutMs: number;
   private readonly startTimeoutMs: number;
+  private readonly worldSwitchJournal: WorldSwitchJournalStore;
+  private worldSwitchRecoveryRequired = false;
 
   constructor(
     private readonly state: StateStore,
@@ -115,10 +127,27 @@ export class DeployPipeline {
     this.stopTimeoutMs = this.readTimeout('BDS_STOP_TIMEOUT_MS', 10_000);
     this.startTimeoutMs = this.readTimeout('BDS_START_TIMEOUT_MS', 60_000);
     assertSafeServerDirectory(this.serverDirectory, dataDirectory);
+    this.worldSwitchJournal = new WorldSwitchJournalStore(dataDirectory, this.serverDirectory);
   }
 
   get isRunning(): boolean {
+    return this.active || this.worldSwitchRecoveryRequired;
+  }
+
+  get isWorldSwitchRecoveryRequired(): boolean {
+    return this.worldSwitchRecoveryRequired;
+  }
+
+  get isOperationActive(): boolean {
     return this.active;
+  }
+
+  /** Call before accepting traffic or starting automatic recovery. */
+  async initializeWorldSwitchRecovery(): Promise<void> {
+    this.worldSwitchRecoveryRequired = await this.worldSwitchJournal.exists();
+    if (this.worldSwitchRecoveryRequired) {
+      await this.state.updatePipeline({ status: 'failed', step: 'failed', error: new WorldSwitchRecoveryError().message });
+    }
   }
 
   get isShuttingDown(): boolean {
@@ -131,7 +160,7 @@ export class DeployPipeline {
 
   /** Start without holding the HTTP request open for the full download/extract. */
   start(configuration: DeployConfiguration): void {
-    if (this.active || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
+    if (this.isRunning || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
     this.active = true;
     const controller = new AbortController();
     this.activeController = controller;
@@ -148,7 +177,7 @@ export class DeployPipeline {
 
   /** Start an already installed BDS build, optionally selecting a different world of that exact build. */
   startExisting(configuration?: DeployConfiguration): void {
-    if (this.active || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
+    if (this.isRunning || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
 
     this.active = true;
     const controller = new AbortController();
@@ -166,7 +195,7 @@ export class DeployPipeline {
 
   /** One reserved stop/start operation, shared by manual and scheduled restarts. */
   restartExisting(): Promise<void> {
-    if (this.active || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
+    if (this.isRunning || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
     const snapshot = this.state.getSnapshot();
     if (!this.bedrockConsole.isReady || this.bedrockConsole.pid === null
       || snapshot.server.status !== 'running' || snapshot.server.pid !== this.bedrockConsole.pid) throw new ServerNotReadyError();
@@ -178,6 +207,37 @@ export class DeployPipeline {
     const runPromise = this.runExistingRestart(controller.signal);
     this.activeRun = runPromise;
     return runPromise.finally(() => this.finishRun(runPromise));
+  }
+
+  /** Reserve the lifecycle until a selected existing world has started or rollback finishes. */
+  switchWorld(worldId: string): Promise<{ id: string; name: string; version: string }> {
+    if (this.isRunning || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
+    const snapshot = this.state.getSnapshot();
+    if (!snapshot.activeConfig || !this.worldManager) throw new ServerNotInstalledError();
+    const running = this.bedrockConsole.isReady && this.bedrockConsole.pid !== null
+      && snapshot.server.status === 'running' && snapshot.server.pid === this.bedrockConsole.pid;
+    const stopped = !this.bedrockConsole.isRunning && this.bedrockConsole.pid === null && snapshot.server.pid === null
+      && (snapshot.server.status === 'stopped' || snapshot.server.status === 'failed');
+    if (!running && !stopped) throw new ServerNotReadyError();
+    this.active = true;
+    const controller = new AbortController();
+    this.activeController = controller;
+    let result: { id: string; name: string; version: string } | undefined;
+    const runPromise = (async () => { result = await this.runWorldSwitch(worldId, running, controller.signal); })();
+    this.activeRun = runPromise;
+    return runPromise.then(() => result!).finally(() => this.finishRun(runPromise));
+  }
+
+  /** Explicit operator-assisted rollback after confirming all external processes are stopped. */
+  async recoverWorldSwitch(): Promise<void> {
+    if (!this.worldSwitchRecoveryRequired) throw new Error('Aucun changement de monde à restaurer.');
+    if (this.active || this.shuttingDown || this.worldManager?.isBusy || this.bedrockConsole.isRunning || this.bedrockConsole.pid !== null) {
+      throw new DeployInProgressError();
+    }
+    this.active = true;
+    const runPromise = this.restoreWorldSwitch('Configuration précédente restaurée après inspection ; Bedrock reste arrêté.');
+    this.activeRun = runPromise;
+    try { await runPromise; } finally { this.finishRun(runPromise); }
   }
 
   async stop(prepare?: () => Promise<void>): Promise<void> {
@@ -199,13 +259,16 @@ export class DeployPipeline {
 
   /** Save changed settings only while Bedrock is stopped; never downloads or starts it. */
   async saveConfiguration(configuration: DeployConfiguration): Promise<void> {
-    if (this.active || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
+    if (this.isRunning || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
     const snapshot = this.state.getSnapshot();
     const currentConfig = snapshot.activeConfig;
     if (!currentConfig) throw new ServerNotInstalledError();
     if (this.bedrockConsole.isRunning || snapshot.server.status === 'running') throw new ServerRunningError();
     if (configuration.version !== currentConfig.version) {
       throw new ConfigurationError('Un changement de version nécessite l’action « Mettre à jour & démarrer ».');
+    }
+    if (configuration.levelName !== currentConfig.levelName || configuration.seed !== currentConfig.seed) {
+      throw new ConfigurationError('Le monde et sa seed ne peuvent pas être changés par les réglages ; utilise le changement de monde confirmé.');
     }
 
     this.active = true;
@@ -220,7 +283,7 @@ export class DeployPipeline {
 
   /** Exclusively update explicitly requested advanced properties while stopped. */
   async saveAdvancedSettings(input: unknown): Promise<{ changed: boolean; backupName: string | null }> {
-    if (this.active || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
+    if (this.isRunning || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
     const snapshot = this.state.getSnapshot();
     if (!snapshot.activeConfig) throw new ServerNotInstalledError();
     if (this.bedrockConsole.isRunning || (snapshot.server.status !== 'stopped' && !(snapshot.server.status === 'failed' && snapshot.server.pid === null))) {
@@ -540,6 +603,169 @@ export class DeployPipeline {
         console.error(`[deploy] Could not remove temporary staging folder: ${(error as Error).message}`);
       });
     }
+  }
+
+  private async runWorldSwitch(worldId: string, wasRunning: boolean, signal: AbortSignal): Promise<{ id: string; name: string; version: string }> {
+    const manager = this.worldManager!;
+    const previous = this.state.getSnapshot().activeConfig!;
+    let journalCreated = false;
+    let replacementAttempted = false;
+    let committed = false;
+    try {
+      validateDeployConfiguration(previous, new Set([previous.version]));
+      await this.setStep('preflight');
+      const target = await manager.validateSwitchTarget(worldId, previous);
+      const selected = { ...previous, levelName: target.folder, seed: target.seed ?? '' };
+      // Refuse metadata that would be normalized into a different folder/seed.
+      const validated = validateDeployConfiguration(selected, new Set([previous.version]));
+      if (validated.levelName !== selected.levelName || validated.seed !== selected.seed) {
+        throw new Error('Les métadonnées du monde cible sont ambiguës.');
+      }
+      await assertCurrentWorldConfiguration(this.serverDirectory, previous.levelName);
+      await assertConfiguredWorldTree(this.serverDirectory, previous.levelName);
+      const binaryPath = await this.prepareExistingBinary(signal);
+      const propertiesPath = path.join(this.serverDirectory, 'server.properties');
+      const original = await readSafeTextFile(propertiesPath, 1024 * 1024);
+      const targetProperties = selectWorldInProperties(original.text, previous.levelName, target.folder);
+      if (Buffer.byteLength(targetProperties, 'utf8') > 1024 * 1024) {
+        throw new Error('server.properties deviendrait trop volumineux pour une restauration sûre.');
+      }
+      const journal: WorldSwitchJournal = {
+        schemaVersion: 1, serverDirectory: this.serverDirectory, previousConfig: previous,
+        targetWorldId: target.id, targetLevelName: target.folder, targetSeed: target.seed,
+        previousProperties: original.text, targetProperties,
+      };
+      throwIfAborted(signal);
+      // Journal before stopping: a panel crash during graceful shutdown can
+      // leave an orphan, so startup recovery must not reopen either world.
+      try {
+        await this.worldSwitchJournal.create(journal);
+        journalCreated = true;
+        this.worldSwitchRecoveryRequired = true;
+      } catch (error) {
+        this.worldSwitchRecoveryRequired = await this.worldSwitchJournal.exists().catch(() => true);
+        throw error;
+      }
+      throwIfAborted(signal);
+      if (wasRunning) {
+        const state = this.state.getSnapshot().server;
+        if (!this.bedrockConsole.isReady || this.bedrockConsole.pid === null || state.status !== 'running' || state.pid !== this.bedrockConsole.pid) throw new ServerNotReadyError();
+        await this.setStep('stopping');
+        await this.state.updateServer({ status: 'stopping', error: null });
+        await this.bedrockConsole.stopForRestart(this.stopTimeoutMs, signal);
+        if (this.bedrockConsole.pid !== null) throw new Error('La fermeture du processus Bedrock n’est pas confirmée.');
+        await this.state.updateServer({ status: 'stopped', pid: null, startedAt: null, playersOnline: 0, cpuPercent: null, memoryBytes: null, metricsUpdatedAt: null });
+      }
+      throwIfAborted(signal);
+      const rechecked = await manager.validateSwitchTarget(worldId, previous);
+      if (rechecked.folder !== target.folder || rechecked.version !== target.version || rechecked.seed !== target.seed) {
+        throw new Error('Le monde cible a changé pendant la vérification.');
+      }
+      await assertConfiguredWorldTree(this.serverDirectory, previous.levelName);
+      await this.setStep('writing_config');
+      await replaceSafeTextFile(propertiesPath, original, targetProperties, { keepBackup: true, independentBackup: true });
+      await syncDirectory(this.serverDirectory);
+      // Recheck the complete target tree just before spawning; no world file is
+      // created, copied, removed or replaced by the panel during this workflow.
+      await manager.validateSwitchTarget(worldId, previous);
+      await assertCurrentWorldConfiguration(this.serverDirectory, target.folder);
+      throwIfAborted(signal);
+      await this.setStep('starting');
+      await this.state.updateServer({ status: 'starting', pid: null, startedAt: null, error: null, playersOnline: 0, cpuPercent: null, memoryBytes: null, metricsUpdatedAt: null });
+      replacementAttempted = true;
+      await this.bedrockConsole.start({
+        binaryPath, workingDirectory: this.serverDirectory, libraryDirectories: this.runtimeDependencies.libraryDirectories(),
+        timeoutMs: this.startTimeoutMs, signal,
+        onEulaPrompt: () => { void this.state.setEulaVerification('prompt_accepted').catch(() => undefined); },
+      });
+      throwIfAborted(signal);
+      if (!this.bedrockConsole.isReady || this.bedrockConsole.pid === null) throw new Error('Le démarrage Bedrock n’est pas confirmé.');
+      await this.state.setActiveConfig(selected);
+      await this.state.updateServer({ status: 'running', pid: this.bedrockConsole.pid, startedAt: new Date().toISOString(), desiredRunning: true, playersOnline: this.bedrockConsole.onlinePlayersCount, error: null });
+      await assertCurrentWorldConfiguration(this.serverDirectory, target.folder);
+      await this.state.updatePipeline({ status: 'idle', step: 'running', error: null });
+      const current = this.state.getSnapshot().server;
+      if (!this.bedrockConsole.isReady || this.bedrockConsole.pid === null || current.status !== 'running' || current.pid !== this.bedrockConsole.pid) {
+        throw new Error('Le nouveau processus Bedrock a quitté pendant la finalisation.');
+      }
+      await this.state.flush();
+      await syncStateFile(this.state.filePath);
+      await syncDirectory(this.serverDirectory);
+      const finalState = this.state.getSnapshot().server;
+      if (!this.bedrockConsole.isReady || this.bedrockConsole.pid === null
+        || finalState.status !== 'running' || finalState.pid !== this.bedrockConsole.pid) {
+        throw new Error('Le processus Bedrock a quitté avant la fin de l’enregistrement.');
+      }
+      await this.worldSwitchJournal.clear();
+      this.worldSwitchRecoveryRequired = false;
+      committed = true;
+      return { id: target.id, name: target.name, version: target.version! };
+    } catch (error) {
+      if (journalCreated && !committed && !(error instanceof WorldSwitchCompletionUncertainError)) {
+        // A ready replacement can be stopped gracefully. An unready or stuck
+        // child is never killed here just to restore/reopen a world. If the
+        // completion record's sync is uncertain, do not begin rollback: the
+        // next panel may still see a committed record rather than an intent.
+        if (replacementAttempted && this.bedrockConsole.isReady) {
+          await this.bedrockConsole.stopForRestart(this.stopTimeoutMs).catch(() => undefined);
+        }
+        if (this.bedrockConsole.pid === null) {
+          await this.restoreWorldSwitch('Changement échoué : configuration précédente restaurée ; Bedrock reste arrêté.').catch(() => undefined);
+        }
+      }
+      const pending = this.worldSwitchRecoveryRequired;
+      const message = pending ? new WorldSwitchRecoveryError().message : (error as Error).message || 'Changement de monde non confirmé.';
+      await this.state.updatePipeline({ status: 'failed', step: 'failed', error: message }).catch(() => undefined);
+      const pid = this.bedrockConsole.pid;
+      await this.state.updateServer({
+        status: this.bedrockConsole.isReady ? 'running' : pid === null ? 'stopped' : 'failed', pid,
+        desiredRunning: pid === null ? false : this.state.getSnapshot().server.desiredRunning,
+        startedAt: pid === null ? null : this.state.getSnapshot().server.startedAt,
+        playersOnline: pid === null ? 0 : this.bedrockConsole.onlinePlayersCount,
+        cpuPercent: pid === null ? null : this.state.getSnapshot().server.cpuPercent,
+        memoryBytes: pid === null ? null : this.state.getSnapshot().server.memoryBytes,
+        metricsUpdatedAt: pid === null ? null : this.state.getSnapshot().server.metricsUpdatedAt,
+        error: message,
+      }).catch(() => undefined);
+      if (pending) throw new WorldSwitchRecoveryError();
+      throw error;
+    }
+  }
+
+  private async restoreWorldSwitch(message: string): Promise<void> {
+    if (this.bedrockConsole.isRunning || this.bedrockConsole.pid !== null) throw new WorldSwitchRecoveryError();
+    // Re-establish a durable pending record before touching files, including
+    // when the preceding attempt could not confirm its completion sync.
+    const journal = await this.worldSwitchJournal.ensurePending();
+    const selected = { ...journal.previousConfig, levelName: journal.targetLevelName, seed: journal.targetSeed ?? '' };
+    const matchesJournal = (config: unknown) => isDeepStrictEqual(config, journal.previousConfig) || isDeepStrictEqual(config, selected);
+    if (!matchesJournal(this.state.getSnapshot().activeConfig)) {
+      throw new Error('La configuration active a changé ; restauration automatique refusée.');
+    }
+    // StateStore normally owns this file, but a direct external edit must not
+    // be silently overwritten just because the in-memory snapshot is stale.
+    await this.state.flush();
+    const storedState: unknown = JSON.parse((await readSafeTextFile(this.state.filePath)).text);
+    const storedConfig = typeof storedState === 'object' && storedState !== null && !Array.isArray(storedState)
+      ? (storedState as { activeConfig?: unknown }).activeConfig : undefined;
+    if (!matchesJournal(storedConfig)) {
+      throw new Error('La configuration enregistrée a changé ; restauration automatique refusée.');
+    }
+    const propertiesPath = path.join(this.serverDirectory, 'server.properties');
+    const current = await readSafeTextFile(propertiesPath, 1024 * 1024);
+    if (current.text === journal.targetProperties) {
+      await replaceSafeTextFile(propertiesPath, current, journal.previousProperties);
+    } else if (current.text !== journal.previousProperties) {
+      throw new Error('server.properties a changé ; restauration automatique refusée.');
+    }
+    await syncDirectory(this.serverDirectory);
+    await this.state.setActiveConfig(journal.previousConfig);
+    await this.state.updateServer({ status: 'stopped', pid: null, startedAt: null, desiredRunning: false, playersOnline: 0, cpuPercent: null, memoryBytes: null, metricsUpdatedAt: null, error: message });
+    await this.state.updatePipeline({ status: 'failed', step: 'failed', error: message });
+    await this.state.flush();
+    await syncStateFile(this.state.filePath);
+    await this.worldSwitchJournal.clear();
+    this.worldSwitchRecoveryRequired = false;
   }
 
   private async prepareExistingBinary(signal: AbortSignal): Promise<string> {

@@ -30,7 +30,7 @@ import SwipeToast from '../components/SwipeToast.jsx';
 import { login as loginToPanel, logout as logoutFromPanel, restoreSession } from '../api/auth.ts';
 import { advanceSessionEpoch, captureSessionGuard, isInterruptedRequest, onSessionUnauthorized } from '../api/client.ts';
 import { consoleWebSocketUrl, parseConsoleMessage } from '../api/console.ts';
-import { parseRestartResult, parseResumePreflight, parseStatusResponse, parseVersionList, parseWorld, parseWorldList } from '../api/contracts.ts';
+import { parseRestartResult, parseResumePreflight, parseStatusResponse, parseVersionList, parseWorld, parseWorldList, parseWorldSwitchRecoveryResult, parseWorldSwitchResult } from '../api/contracts.ts';
 import { permissionsForSession } from '../api/permissions.ts';
 import type {
   AuthStatus,
@@ -205,7 +205,7 @@ export function LivePanelView() {
   const [catalogReadError, setCatalogReadError] = useState('');
   const [chatbotBusy, setChatbotBusy] = useState(false);
   const [chatbotFeedback, setChatbotFeedback] = useState('');
-  const [busyAction, setBusyAction] = useState<'deploy' | 'save-config' | 'start' | 'stop' | 'restart' | 'playit' | 'portwarp' | 'logout' | null>(null);
+  const [busyAction, setBusyAction] = useState<'deploy' | 'save-config' | 'start' | 'stop' | 'restart' | 'switch' | 'recover-world' | 'playit' | 'portwarp' | 'logout' | null>(null);
   // Also guard the interval before React renders, including confirmation dialogs.
   const lifecycleIntentRef = useRef<symbol | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLog[]>([]);
@@ -323,7 +323,9 @@ export function LivePanelView() {
     || busyAction === 'save-config'
     || busyAction === 'start'
     || busyAction === 'stop'
-    || busyAction === 'restart',
+    || busyAction === 'restart'
+    || busyAction === 'switch'
+    || busyAction === 'recover-world',
   );
   const currentStepIndex = useMemo(
     () => pipelineSteps.findIndex((step) => step.id === status?.state.pipeline.step),
@@ -798,7 +800,10 @@ export function LivePanelView() {
     setFormError('');
     setNotice('');
     const currentConfig = status?.state.activeConfig;
-    const targetWorld = selectedWorldId ? worlds.find((world) => world.id === selectedWorldId) : undefined;
+    if (selectedWorldId) {
+      setFormError('Pour sélectionner un monde existant, utilise « Changer de monde » dans Mondes.');
+      return;
+    }
     if (status?.state.server.status === 'running') {
       setFormError('Arrête Bedrock avant de modifier la configuration ou la version.');
       return;
@@ -811,65 +816,57 @@ export function LivePanelView() {
       setFormError('Choisis une version Bedrock disponible dans le catalogue vérifié.');
       return;
     }
-    if (targetWorld && (targetWorld.status !== 'ready' || targetWorld.version !== configuration.version)) {
-      setFormError('Le monde choisi doit être complet et appartenir à la version BDS sélectionnée.');
-      return;
-    }
     if (status?.system.deployReady === false) {
       setFormError('Démarrage bloqué : les dépendances Linux obligatoires (glibc/libcurl) ne sont pas toutes détectées. Consulte les contrôles système ci-dessous.');
       return;
     }
 
-    const targetConfiguration = {
-      ...configuration,
-      levelName: targetWorld?.folder ?? newWorldName.trim(),
-      seed: targetWorld ? targetWorld.seed ?? '' : configuration.seed,
-    };
-    const worldDescription = targetWorld
-      ? `Demander l’ouverture du dossier existant « ${targetWorld.name} » (BDS ${targetWorld.version}). Le chargement effectif de ce monde n’est pas vérifié ; une interruption peut nécessiter une inspection manuelle. Vérifie tes sauvegardes indépendantes.`
-      : `Demander la création d’un monde « ${newWorldName.trim()} » pour BDS ${configuration.version}.`;
+    const targetConfiguration = { ...configuration, levelName: newWorldName.trim() };
+    const worldDescription = `Demander la création d’un monde « ${newWorldName.trim()} » pour BDS ${configuration.version}.`;
     const versionOperation = !currentConfig || currentConfig.version !== configuration.version;
     const confirmationMessage = [
       `Destination serveur : ${status?.serverDirectory ?? 'BEDROCK_SERVER_DIR'}.`,
       worldDescription,
       versionOperation
         ? isExistingDeployment
-          ? 'Mise à jour sur l’installation existante : les réglages modifiés seront appliqués. Vérifie tes sauvegardes indépendantes avant de continuer ; le chargement du monde n’est pas confirmé.'
+          ? 'La version installée va changer et un nouveau monde sera créé. Le monde précédent reste associé à son ancienne version et ne pourra pas être sélectionné tant que la version correspondante n’est pas installée. Les réglages modifiés seront appliqués. Vérifie tes sauvegardes indépendantes ; le chargement du monde n’est pas confirmé.'
           : 'Première configuration demandée : vérifie les fichiers existants et tes sauvegardes indépendantes avant de continuer.'
         : 'Le binaire BDS déjà installé sera réutilisé ; aucun téléchargement de version ne sera effectué.',
       'Bedrock doit être arrêté. Le panneau tentera ensuite de le démarrer ; une demande acceptée ne confirme pas son démarrage ni le monde chargé. Le tunnel n’est pas arrêté par cette action.',
       status?.system.memoryWarning ? 'L’environnement du panneau est sous le budget mémoire recommandé ; un arrêt OOM est possible.' : '',
       status?.system.diskWarning && versionOperation ? `Espace disque détecté : DATA_DIR ${formatBytes(status.system.dataDiskFreeBytes)} libres / ${formatBytes(status.system.dataDiskRequiredBytes)} estimés${status.system.sharedDiskVolume === false ? ` ; BEDROCK_SERVER_DIR ${formatBytes(status.system.serverDiskFreeBytes)} libres / ${formatBytes(status.system.serverDiskRequiredBytes)} estimés` : status.system.sharedDiskVolume === null ? ' ; volume de BEDROCK_SERVER_DIR incertain' : ' ; volume partagé, archive + extraction incluses'}. Le déploiement reste autorisé, mais peut échouer si le volume est plein.` : '',
     ].filter(Boolean).join('\n\n');
-    const confirmed = await dialogs.confirm({
-      title: versionOperation ? `Déployer BDS ${configuration.version} ?` : `Démarrer le monde avec BDS ${configuration.version} ?`,
-      message: confirmationMessage,
-      eyebrow: 'OPÉRATION BEDROCK · VÉRIFICATION',
-      tone: 'warning',
-      confirmLabel: versionOperation ? 'Déployer & démarrer' : 'Démarrer le monde',
-      cancelLabel: 'Annuler',
-    });
-    if (!confirmed || !isCurrentSession()) return;
-
-    setBusyAction('deploy');
+    if (lifecycleIntentRef.current) return;
+    const intent = Symbol('deploy');
+    lifecycleIntentRef.current = intent;
     try {
+      const confirmed = await dialogs.confirm({
+        title: versionOperation ? `Déployer BDS ${configuration.version} ?` : `Démarrer le monde avec BDS ${configuration.version} ?`,
+        message: confirmationMessage,
+        eyebrow: 'OPÉRATION BEDROCK · VÉRIFICATION',
+        tone: 'warning',
+        confirmLabel: versionOperation ? 'Déployer & démarrer' : 'Démarrer le monde',
+        cancelLabel: 'Annuler',
+      });
+      if (!confirmed || !isCurrentSession()) return;
+      setBusyAction('deploy');
       const deployment = await apiRequest<{ worldId: string }>('/api/server/deploy', {
         method: 'POST',
         body: JSON.stringify({
           config: targetConfiguration,
-          world: targetWorld
-            ? { mode: 'existing', id: targetWorld.id }
-            : { mode: 'new', name: newWorldName.trim() },
+          world: { mode: 'new', name: newWorldName.trim() },
         }),
       });
+      if (!isCurrentSession()) return;
       setSelectedWorldId(deployment.worldId);
       configTouchedRef.current = false;
       setWorldEditId(null);
       setNotice('Opération acceptée. Suis le démarrage du monde et l’état du serveur dans le tableau de bord.');
       await Promise.all([refreshStatus(true), refreshWorlds()]);
     } catch (error) {
-      if (!isInterruptedRequest(error)) setFormError((error as Error).message);
+      if (!isInterruptedRequest(error) && isCurrentSession()) setFormError((error as Error).message);
     } finally {
+      if (lifecycleIntentRef.current === intent) lifecycleIntentRef.current = null;
       if (isCurrentSession()) setBusyAction(null);
     }
   };
@@ -1286,6 +1283,95 @@ export function LivePanelView() {
     }
   };
 
+  const handleSwitchWorld = async (world: ManagedWorld) => {
+    if (!canOperate || lifecycleIntentRef.current || worldBusyId !== null) return;
+    const intent = Symbol('switch-world');
+    lifecycleIntentRef.current = intent;
+    const isCurrentSession = captureSessionGuard();
+    const busyKey = `switch-${world.id}`;
+    try {
+      const confirmed = await dialogs.confirm({
+        title: `Changer pour « ${world.name} » ?`,
+        message: 'Si Bedrock est en ligne, les joueurs seront déconnectés et le panneau attendra un arrêt gracieux avant de modifier uniquement la sélection du monde. Les réglages actuels sont conservés, pas les options enregistrées du monde cible. Vérifie tes sauvegardes indépendantes et assure-toi qu’aucun processus Bedrock externe n’utilise ces dossiers. Le signal de démarrage ne prouve pas quel monde a été chargé.',
+        eyebrow: 'CHANGEMENT DE MONDE · BEDROCK',
+        tone: 'warning',
+        confirmLabel: 'Changer de monde',
+        cancelLabel: 'Annuler',
+      });
+      if (!confirmed || !isCurrentSession()) return;
+      setBusyAction('switch');
+      setWorldBusyId(busyKey);
+      setResumePreflight(null);
+      setWorldManagerError('');
+      setFormError('');
+      setNotice('Changement en cours ; attends la confirmation de démarrage.');
+      const result = await apiRequest(`/api/server/worlds/${encodeURIComponent(world.id)}/switch`, {
+        method: 'POST', body: JSON.stringify({ confirm: 'SWITCH_BEDROCK_WORLD' }),
+        expectedStatus: 200, parse: parseWorldSwitchResult,
+      });
+      if (!isCurrentSession()) return;
+      if (result.world.id !== world.id || result.world.version !== world.version) {
+        throw new ApiError('Le résultat ne correspond pas au monde demandé.', 0, 'invalid-response');
+      }
+      setNotice('Sélection enregistrée et démarrage signalé par Bedrock. Le monde effectivement chargé reste non vérifiable ; l’état peut avoir changé depuis.');
+      await Promise.all([refreshStatus(), refreshWorlds()]);
+    } catch (error) {
+      if (!isInterruptedRequest(error) && isCurrentSession()) {
+        const apiError = error instanceof ApiError ? error : null;
+        setNotice('');
+        setFormError(apiError?.kind === 'network' || apiError?.kind === 'timeout' || apiError?.kind === 'invalid-response'
+          ? 'Résultat du changement non confirmé : il peut encore être en cours. Vérifie l’état avant toute nouvelle action.'
+          : apiError?.status === 502 || apiError?.status === 504
+            ? 'Changement non confirmé. Vérifie l’état, les journaux et la configuration avant de réessayer.'
+            : (error as Error).message);
+        await refreshStatus().catch(() => undefined);
+      }
+    } finally {
+      if (lifecycleIntentRef.current === intent) lifecycleIntentRef.current = null;
+      if (isCurrentSession()) {
+        setBusyAction(null);
+        setWorldBusyId((current) => current === busyKey ? null : current);
+      }
+    }
+  };
+
+  const handleRecoverWorldSwitch = async () => {
+    if (!canAdmin || lifecycleIntentRef.current) return;
+    const intent = Symbol('recover-world-switch');
+    lifecycleIntentRef.current = intent;
+    const isCurrentSession = captureSessionGuard();
+    try {
+      const confirmed = await dialogs.confirm({
+        title: 'Restaurer la configuration précédente ?',
+        message: 'Avant de confirmer, arrête et vérifie TOUS les processus Bedrock utilisant cette installation, y compris les processus externes ou orphelins après redémarrage du panneau. Le panneau ne peut pas les détecter. La configuration précédente sera restaurée uniquement si les fichiers correspondent au journal ; Bedrock restera arrêté. Ne confirme pas sans ce contrôle manuel.',
+        eyebrow: 'RÉCUPÉRATION · CONTRÔLE MANUEL OBLIGATOIRE',
+        tone: 'warning',
+        confirmLabel: 'Tous les processus sont arrêtés · restaurer',
+        cancelLabel: 'Annuler',
+      });
+      if (!confirmed || !isCurrentSession()) return;
+      setBusyAction('recover-world');
+      setNotice('Restauration de la configuration précédente en cours.');
+      setFormError('');
+      await apiRequest('/api/server/world-switch/recover', {
+        method: 'POST', body: JSON.stringify({ confirm: 'ALL_BEDROCK_PROCESSES_STOPPED' }),
+        expectedStatus: 200, parse: parseWorldSwitchRecoveryResult,
+      });
+      if (!isCurrentSession()) return;
+      setNotice('Configuration précédente restaurée ; Bedrock reste arrêté. Vérifie l’installation avant de le redémarrer.');
+      await Promise.all([refreshStatus(), refreshWorlds()]);
+    } catch (error) {
+      if (!isInterruptedRequest(error) && isCurrentSession()) {
+        setNotice('');
+        setFormError(`Restauration non confirmée : ${(error as Error).message} Vérifie les processus et les fichiers avant toute action.`);
+        await refreshStatus().catch(() => undefined);
+      }
+    } finally {
+      if (lifecycleIntentRef.current === intent) lifecycleIntentRef.current = null;
+      if (isCurrentSession()) setBusyAction(null);
+    }
+  };
+
   const handleStart = async () => {
     if (lifecycleIntentRef.current) return;
     const intent = Symbol('start');
@@ -1296,10 +1382,11 @@ export function LivePanelView() {
     setFormError('');
     try {
       await apiRequest('/api/server/start', { method: 'POST', body: '{}' });
+      if (!isCurrentSession()) return;
       setNotice('Démarrage accepté, chargement du monde non vérifié. Consulte l’état et les logs et conserve des sauvegardes indépendantes.');
       await refreshStatus();
     } catch (error) {
-      if (!isInterruptedRequest(error)) setNotice((error as Error).message);
+      if (!isInterruptedRequest(error) && isCurrentSession()) setNotice((error as Error).message);
     } finally {
       if (lifecycleIntentRef.current === intent) lifecycleIntentRef.current = null;
       if (isCurrentSession()) setBusyAction(null);
@@ -1324,9 +1411,10 @@ export function LivePanelView() {
       setBusyAction('stop');
       setNotice('');
       await apiRequest('/api/server/stop', { method: 'POST', body: '{}' });
+      if (!isCurrentSession()) return;
       await refreshStatus();
     } catch (error) {
-      if (!isInterruptedRequest(error)) setNotice((error as Error).message);
+      if (!isInterruptedRequest(error) && isCurrentSession()) setNotice((error as Error).message);
     } finally {
       if (lifecycleIntentRef.current === intent) lifecycleIntentRef.current = null;
       if (isCurrentSession()) setBusyAction(null);
@@ -1507,6 +1595,7 @@ export function LivePanelView() {
     : !newWorldName.trim();
   const configurationActionDisabled = configurationLocked
     || !isValidForm(configuration, !canAdmin)
+    || (!isEditingWorldSettings && Boolean(selectedWorldId) && hasWorldChange)
     || (isEditingWorldSettings
       ? !editingWorld?.version || !hasEditedWorldSettings
       : operationNeedsDeploy
@@ -1524,7 +1613,9 @@ export function LivePanelView() {
             ? 'Bedrock en transition…'
             : isEditingWorldSettings
               ? 'Enregistrer les options du monde'
-              : !isExistingDeployment
+              : selectedWorldId && hasWorldChange
+                ? 'Changer de monde depuis Mondes'
+                : !isExistingDeployment
                 ? 'Installer & démarrer le monde'
                 : hasVersionChange
                   ? 'Mettre à jour & démarrer'
@@ -1539,10 +1630,18 @@ export function LivePanelView() {
   const visibleError = formError || statusReadError || catalogReadError;
   const bedrockMayBeRunning = server?.status === 'running' || (server?.status === 'failed' && server.pid !== null);
   const serverInTransition = server?.status === 'starting' || server?.status === 'stopping';
+  const worldRecoveryRequired = Boolean(status?.worldSwitchRecoveryRequired && status.lifecycleBusy === false);
   const startDisabled = !canOperate || isPipelineBusy || !activeConfig || !system?.bedrockBinary.ok || bedrockMayBeRunning || serverInTransition || busyAction === 'stop';
-  const stopDisabled = !canOperate || isPipelineBusy || busyAction === 'stop' || !bedrockMayBeRunning;
+  // An unresolved journal blocks new work, but the operator must still be
+  // able to stop the panel-owned child before an administrator can recover.
+  const stopDisabled = !canOperate || !bedrockMayBeRunning || (worldRecoveryRequired ? busyAction !== null : isPipelineBusy);
   const restartDisabled = !canOperate || isPipelineBusy || server?.status !== 'running' || !activeConfig
     || !system?.bedrockBinary.ok || scheduler?.phase === 'countdown' || scheduler?.phase === 'restarting';
+  const switchLocked = !canOperate || isPipelineBusy || !activeConfig || !server || !system?.bedrockBinary.ok
+    || serverInTransition || (server.status === 'running' ? server.pid === null : server.pid !== null)
+    || scheduler?.phase === 'countdown' || scheduler?.phase === 'restarting';
+  const worldRecoveryDisabled = !canAdmin || !worldRecoveryRequired || busyAction !== null || !server
+    || (server.status !== 'stopped' && server.status !== 'failed') || server.pid !== null;
   const chatbot = status?.chatbot;
   const chatbotPillStatus = !chatbot ? 'unknown' : chatbot.status === 'online' ? 'running'
     : chatbot.status === 'failed' ? 'failed'
@@ -1586,18 +1685,22 @@ export function LivePanelView() {
         onAbout={() => setAboutOpen(true)}
       >
       <div id="main-content" tabIndex={-1} className="ncraft-main">
+        {worldRecoveryRequired && <div role="alert" className="nether-banner nether-banner--danger">
+          <AlertTriangle size={18} /><span>Changement de monde non résolu : arrête Bedrock et fais vérifier tous les processus externes avant restauration.</span>
+          <button type="button" onClick={() => switchPanel('worlds')}>Ouvrir Mondes</button>
+        </div>}
         <AnimatePresence initial={false}>
           {(notice || visibleError) && (
             <motion.div
               key={visibleError ? 'error' : 'notice'}
               role={visibleError ? 'alert' : 'status'}
               aria-live={visibleError ? 'assertive' : 'polite'}
-              className={`nether-banner ${visibleError ? 'nether-banner--danger' : busyAction === 'restart' ? '' : 'nether-banner--success'}`}
+              className={`nether-banner ${visibleError ? 'nether-banner--danger' : busyAction === 'restart' || busyAction === 'switch' || busyAction === 'recover-world' ? '' : 'nether-banner--success'}`}
               initial={reduceMotion ? false : { opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reduceMotion ? undefined : { opacity: 0, y: -8 }}
             >
-              {visibleError ? <AlertTriangle size={18} /> : busyAction === 'restart' ? <Loader2 className="spin-soft" size={18} /> : <CheckCircle2 size={18} />}
+              {visibleError ? <AlertTriangle size={18} /> : busyAction === 'restart' || busyAction === 'switch' || busyAction === 'recover-world' ? <Loader2 className="spin-soft" size={18} /> : <CheckCircle2 size={18} />}
               <span>{visibleError || notice}</span>
               <button type="button" onClick={() => { setNotice(''); setFormError(''); setStatusReadError(''); setCatalogReadError(''); }} aria-label="Fermer le message"><X size={17} /></button>
             </motion.div>
@@ -1727,7 +1830,11 @@ export function LivePanelView() {
                 worlds={worlds}
                 worldsLoad={worldsLoad}
                 activeWorld={activeWorld}
+                installedVersion={activeConfig?.version ?? null}
                 startDisabled={startDisabled}
+                switchLocked={switchLocked}
+                recoveryRequired={worldRecoveryRequired}
+                recoveryDisabled={worldRecoveryDisabled}
                 worldManagerError={worldManagerError}
                 resumePreflight={resumePreflight}
                 worldVersionOptions={worldVersionOptions}
@@ -1760,6 +1867,8 @@ export function LivePanelView() {
                 onChooseNewWorld={chooseNewWorld}
                 onChooseWorld={chooseWorld}
                 onValidateResume={(world) => { void handleResumePreflight(world); }}
+                onSwitchWorld={(world) => { void handleSwitchWorld(world); }}
+                onRecoverWorldSwitch={() => { void handleRecoverWorldSwitch(); }}
                 onStartServer={() => { void handleStart(); }}
                 onExportWorld={handleExportWorld}
                 onStartRenameWorld={(world) => { setRenameWorldId(world.id); setRenameWorldValue(world.name); }}
@@ -1834,6 +1943,7 @@ export function LivePanelView() {
                 worlds={worlds}
                 worldsLoad={worldsLoad}
                 state={status?.state ?? null}
+                lifecycleBusy={isPipelineBusy}
                 system={status?.system ?? null}
                 snapshots={status?.snapshots ?? null}
                 recovery={status?.recovery ?? null}

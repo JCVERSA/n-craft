@@ -13,6 +13,8 @@ export interface StatusResponse {
   system: SystemPreflight;
   serverDirectory: string;
   deployBusy: boolean;
+  lifecycleBusy?: boolean;
+  worldSwitchRecoveryRequired?: boolean;
   scheduler: ScheduledRestartSnapshot;
   chatbot: ChatbotSnapshot;
   snapshots: SnapshotManagerSnapshot;
@@ -94,12 +96,31 @@ export function parseResumePreflight(value: unknown): { world: { id: string; nam
   return { world: { id: world.id as string, name: world.name as string, version: world.version as string }, validated: true, loaded: false, mode: 'validation-only' };
 }
 
+/** A selected configuration and startup line do not establish loaded-world identity. */
+export function parseWorldSwitchResult(value: unknown): { world: { id: string; name: string; version: string } } {
+  const result = object(value);
+  const world = object(result.world);
+  check(result.configurationApplied === true && result.startupConfirmed === true && result.worldIdentityVerified === false);
+  check(text(world.id) && text(world.name) && text(world.version));
+  return { world: { id: world.id as string, name: world.name as string, version: world.version as string } };
+}
+
+export function parseWorldSwitchRecoveryResult(value: unknown): { recovered: true; serverStarted: false } {
+  const result = object(value);
+  check(result.recovered === true && result.serverStarted === false);
+  return { recovered: true, serverStarted: false };
+}
+
 /** Reject malformed status payloads instead of fabricating offline/empty values. */
 export function parseStatusResponse(value: unknown): StatusResponse {
   const result = object(value);
   parsePanelState(result.state);
   check(oneOf(result.tunnelProvider, ['portwarp', 'localtonet', 'playit']));
-  check(text(result.serverDirectory) && typeof result.deployBusy === 'boolean');
+  check(text(result.serverDirectory) && typeof result.deployBusy === 'boolean'
+    && (result.lifecycleBusy === undefined || typeof result.lifecycleBusy === 'boolean')
+    && (result.worldSwitchRecoveryRequired === undefined || typeof result.worldSwitchRecoveryRequired === 'boolean')
+    && (result.lifecycleBusy !== true || result.deployBusy === true)
+    && (result.worldSwitchRecoveryRequired !== true || (typeof result.lifecycleBusy === 'boolean' && result.deployBusy === true)));
   const playitSetup = object(result.playitSetup);
   check(oneOf(playitSetup.phase, ['starting', 'waiting_for_secret', 'claim_pending', 'configured', 'failed'])
     && nullableText(playitSetup.error) && nullableText(playitSetup.claimUrl));

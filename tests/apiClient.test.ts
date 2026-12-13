@@ -4,7 +4,7 @@ import test, { type TestContext } from 'node:test';
 import { ApiError, advanceSessionEpoch, apiPath, apiRequest, captureSessionGuard, isInterruptedRequest, onSessionUnauthorized } from '../src/api/client.ts';
 import { createPanelUser, listPanelUsers, login, logout, parseAuthStatus, restoreSession } from '../src/api/auth.ts';
 import { consoleWebSocketUrl, parseConsoleMessage } from '../src/api/console.ts';
-import { parsePlayerList, parseRestartResult, parseResumePreflight, parseStatusResponse, parseWorldList } from '../src/api/contracts.ts';
+import { parsePlayerList, parseRestartResult, parseResumePreflight, parseStatusResponse, parseWorldList, parseWorldSwitchRecoveryResult, parseWorldSwitchResult } from '../src/api/contracts.ts';
 import { permissionsForSession } from '../src/api/permissions.ts';
 import { StateStore } from '../src/state.ts';
 import type { AuthStatus } from '../src/types/backend.ts';
@@ -51,6 +51,13 @@ test('restart and world-preflight contracts reject accepted, incomplete or contr
   assert.deepEqual(parseResumePreflight(valid), valid);
   assert.throws(() => parseResumePreflight({ ...valid, loaded: true }));
   assert.throws(() => parseResumePreflight({ ...valid, mode: 'switched' }));
+  const switched = { world: valid.world, configurationApplied: true, startupConfirmed: true, worldIdentityVerified: false };
+  assert.deepEqual(parseWorldSwitchResult(switched), { world: valid.world });
+  for (const bad of [{ ...switched, startupConfirmed: false }, { ...switched, worldIdentityVerified: true }, { accepted: true, world: valid.world }]) {
+    assert.throws(() => parseWorldSwitchResult(bad));
+  }
+  assert.deepEqual(parseWorldSwitchRecoveryResult({ recovered: true, serverStarted: false }), { recovered: true, serverStarted: false });
+  assert.throws(() => parseWorldSwitchRecoveryResult({ recovered: true, serverStarted: true }));
 });
 
 test('client preserves binary upload bodies and does not invent a JSON content type', async (context) => {

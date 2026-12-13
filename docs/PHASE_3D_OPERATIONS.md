@@ -1,5 +1,7 @@
 # Phase 3D — operational controls and remaining gates
 
+Historical checkpoint: Phase 3E subsequently added confirmed same-version world selection and explicit interrupted-switch recovery. The preflight-only statements below describe 3D, not the current implementation. See [Phase 3E operations](PHASE_3E_OPERATIONS.md) for current behavior and limitations.
+
 This checkpoint extends the authenticated panel on top of 3C. It does **not** claim a production deployment, a verified world switch, or a test with a real Bedrock Dedicated Server (BDS). The intended deployment context is a **manually managed VPS**; the repository also contains older container/Railway instructions. No VPS service, live world, public tunnel or real BDS binary was accessed or changed during this phase.
 
 ## Restart

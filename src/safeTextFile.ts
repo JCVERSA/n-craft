@@ -63,11 +63,12 @@ export async function readSafeTextFile(filePath: string, maxBytes = 4 * 1024 * 1
 
 /**
  * Replace only after rechecking identity and contents. Optionally retain a
- * same-directory hard-link backup of the original inode before replacement.
+ * same-directory backup. An independent copy avoids leaving the live original
+ * hard-linked if a process crashes between backup creation and replacement.
  * Cooperative callers serialize writes; an external writer can still race the
  * last check, so users must not edit the same file concurrently.
  */
-export async function replaceSafeTextFile(filePath: string, original: SafeTextSnapshot, next: string, options: { keepBackup?: boolean } = {}): Promise<{ changed: boolean; backupName: string | null }> {
+export async function replaceSafeTextFile(filePath: string, original: SafeTextSnapshot, next: string, options: { keepBackup?: boolean; independentBackup?: boolean } = {}): Promise<{ changed: boolean; backupName: string | null }> {
   if (original.text === next) return { changed: false, backupName: null };
   const temporary = path.join(path.dirname(filePath), `.${path.basename(filePath)}.ncraft-${randomBytes(12).toString('hex')}.tmp`);
   let handle: Awaited<ReturnType<typeof open>> | null = null;
@@ -102,21 +103,57 @@ export async function replaceSafeTextFile(filePath: string, original: SafeTextSn
     if (!sameFile(original.info, current.info) || original.text !== current.text) throw new SafeTextFileError('Le fichier a changé entre-temps ; aucune modification enregistrée.');
     if (options.keepBackup) {
       backup = path.join(path.dirname(filePath), `${path.basename(filePath)}.ncraft-backup-${randomBytes(12).toString('hex')}`);
-      await link(filePath, backup); // Exclusive: never replace an existing backup.
-      backupCreated = true;
-      const linked = await lstat(filePath);
-      const backupInfo = await lstat(backup);
-      const stableFields: Array<keyof Stats> = ['dev', 'ino', 'uid', 'gid', 'mode', 'size', 'mtimeMs'];
-      if (linked.nlink !== 2 || stableFields.some((key) => linked[key] !== original.info[key]) || !sameFile(linked, backupInfo)) {
-        throw new SafeTextFileError('Le fichier a changé pendant la sauvegarde ; modification refusée.');
-      }
-      const reader = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      try {
-        if (!sameFile(linked, await reader.stat()) || (await reader.readFile()).toString('utf8') !== original.text ||
-            !sameFile(linked, await reader.stat()) || !sameFile(linked, await lstat(filePath))) {
+      if (options.independentBackup) {
+        const stage = `${backup}.stage`;
+        let stageCreated = false;
+        let copy: Awaited<ReturnType<typeof open>> | null = null;
+        try {
+          copy = await open(stage, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, original.info.mode & 0o7777);
+          stageCreated = true;
+          const created = await copy.stat();
+          if (created.uid !== original.info.uid || created.gid !== original.info.gid) await copy.chown(original.info.uid, original.info.gid);
+          await copy.chmod(original.info.mode & 0o7777);
+          await copy.writeFile(original.text, 'utf8');
+          try {
+            await promisify(execFile)('cp', ['--attributes-only', '--preserve=mode,ownership,xattr', '--no-target-directory', '--', filePath, stage], { timeout: 5_000, maxBuffer: 16 * 1024 });
+          } catch {
+            throw new SafeTextFileError('Préservation des attributs de la sauvegarde impossible.');
+          }
+          await copy.sync();
+          await copy.close();
+          copy = null;
+          const saved = await readSafeTextFile(stage);
+          const verified = await readSafeTextFile(filePath);
+          if (saved.text !== original.text || saved.info.uid !== original.info.uid || saved.info.gid !== original.info.gid
+            || (saved.info.mode & 0o7777) !== (original.info.mode & 0o7777)
+            || !sameFile(original.info, verified.info) || verified.text !== original.text) {
+            throw new SafeTextFileError('Le fichier a changé pendant la sauvegarde ; modification refusée.');
+          }
+          await link(stage, backup); // Never overwrite an existing backup.
+          backupCreated = true;
+          await unlink(stage);
+          stageCreated = false;
+        } finally {
+          if (copy) await copy.close().catch(() => undefined);
+          if (stageCreated) await unlink(stage).catch(() => undefined);
+        }
+      } else {
+        await link(filePath, backup); // Exclusive: never replace an existing backup.
+        backupCreated = true;
+        const linked = await lstat(filePath);
+        const backupInfo = await lstat(backup);
+        const stableFields: Array<keyof Stats> = ['dev', 'ino', 'uid', 'gid', 'mode', 'size', 'mtimeMs'];
+        if (linked.nlink !== 2 || stableFields.some((key) => linked[key] !== original.info[key]) || !sameFile(linked, backupInfo)) {
           throw new SafeTextFileError('Le fichier a changé pendant la sauvegarde ; modification refusée.');
         }
-      } finally { await reader.close(); }
+        const reader = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          if (!sameFile(linked, await reader.stat()) || (await reader.readFile()).toString('utf8') !== original.text ||
+              !sameFile(linked, await reader.stat()) || !sameFile(linked, await lstat(filePath))) {
+            throw new SafeTextFileError('Le fichier a changé pendant la sauvegarde ; modification refusée.');
+          }
+        } finally { await reader.close(); }
+      }
       // Make the backup directory entry durable before replacing the original.
       // If the filesystem cannot sync directories, fail before changing it.
       const directory = await open(path.dirname(filePath), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);

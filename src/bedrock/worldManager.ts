@@ -160,7 +160,7 @@ async function assertNoUnsafeEntries(directory: string): Promise<number> {
       const info = await lstat(fullPath);
       if (info.isSymbolicLink()) throw new WorldManagerError('Opération refusée : le monde contient un lien symbolique.', 409);
       if (info.isDirectory()) stack.push(fullPath);
-      else if (!info.isFile()) throw new WorldManagerError('Opération refusée : le monde contient un type de fichier non pris en charge.', 409);
+      else if (!info.isFile() || info.nlink !== 1) throw new WorldManagerError('Opération refusée : le monde contient un fichier non régulier ou partagé.', 409);
     }
   }
   return entryCount;
@@ -496,31 +496,40 @@ export class WorldManager {
     return record;
   }
 
-  /**
-   * Read-only, point-in-time preflight. It does not select or start the world:
-   * the existing deploy path has no crash-atomic configuration rollback or
-   * version-independent confirmation of which world Bedrock actually loaded.
-   */
+  /** Shared point-in-time validation; file presence does not prove world integrity or loaded identity. */
+  private async inspectResumeCandidate(id: string, active: DeployConfiguration): Promise<StoredWorld> {
+    const record = this.getRecord(id);
+    if (!record.version || record.version !== active.version) {
+      throw new WorldManagerError('Ce monde doit être associé à la version BDS actuellement installée.', 409);
+    }
+    if (record.folder === active.levelName) throw new WorldManagerError('Ce monde est déjà sélectionné dans la configuration active.', 409);
+    await assertNoSymlinkInPath(this.worldsDirectory);
+    const root = path.join(this.worldsDirectory, record.folder);
+    if (!await isWorldDirectory(root)) throw new WorldManagerError('Ce monde est absent ou incomplet : level.dat et db sont nécessaires.', 409);
+    await assertNoUnsafeEntries(root);
+    return record;
+  }
+
   async validateResumeCandidate(id: string, active: DeployConfiguration): Promise<{ id: string; name: string; version: string }> {
     if (this.isBusy) throw new WorldManagerError('Une autre opération protège actuellement les mondes.', 409);
     return this.withExclusiveOperation(async () => {
-      const record = this.getRecord(id);
-      if (!record.version || record.version !== active.version) {
-        throw new WorldManagerError('Ce monde doit être associé à la version BDS actuellement installée.', 409);
-      }
-      if (record.folder === active.levelName) throw new WorldManagerError('Ce monde est déjà sélectionné dans la configuration active.', 409);
-      await assertNoSymlinkInPath(this.worldsDirectory);
-      const root = path.join(this.worldsDirectory, record.folder);
-      if (!await isWorldDirectory(root)) throw new WorldManagerError('Ce monde est absent ou incomplet : level.dat et db sont nécessaires.', 409);
-      await assertNoUnsafeEntries(root);
-
+      const record = await this.inspectResumeCandidate(id, active);
       try {
         await assertCurrentWorldConfiguration(this.serverDirectory, active.levelName);
       } catch (error) {
         if (error instanceof CurrentWorldPreflightError) throw new WorldManagerError(error.message, 409);
         throw error;
       }
-      return { id: record.id, name: record.name, version: record.version };
+      return { id: record.id, name: record.name, version: record.version! };
+    });
+  }
+
+  /** Recheck a registered target while the caller holds the lifecycle reservation. */
+  async validateSwitchTarget(id: string, active: DeployConfiguration): Promise<StoredWorld> {
+    if (this.isBusy) throw new WorldManagerError('Une autre opération protège actuellement les mondes.', 409);
+    return this.withExclusiveOperation(async () => {
+      const record = await this.inspectResumeCandidate(id, active);
+      return this.getWorld(record.id);
     });
   }
 

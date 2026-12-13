@@ -22,6 +22,7 @@ interface OperationsViewProps {
   worlds: ManagedWorld[];
   worldsLoad: 'loading' | 'ready' | 'error';
   state: PersistentPanelState | null;
+  lifecycleBusy?: boolean;
   system: SystemPreflight | null;
   snapshots: SnapshotManagerSnapshot | null;
   recovery: RecoverySnapshot | null;
@@ -55,7 +56,7 @@ const EMPTY_MONITORING: MonitoringSettings = {
 };
 
 export function OperationsView({
-  role, authStatus, worlds, worldsLoad, state, system, snapshots, recovery, monitoring, refreshStatus, onNotify,
+  role, authStatus, worlds, worldsLoad, state, lifecycleBusy = false, system, snapshots, recovery, monitoring, refreshStatus, onNotify,
 }: OperationsViewProps) {
   const dialogs = useDialogs();
   const { canAdmin, canOperate, isOwner } = permissionsForSession(authStatus);
@@ -95,7 +96,7 @@ export function OperationsView({
   const currentServer = state?.server;
   const serverStopped = Boolean(currentServer && (currentServer.status === 'stopped'
     || (currentServer.status === 'failed' && currentServer.pid === null)));
-  const pipelineBusy = state?.pipeline.status === 'running';
+  const pipelineBusy = lifecycleBusy || state?.pipeline.status === 'running';
   const adminConfigurationKey = JSON.stringify(state?.activeConfig?.adminXuids ?? []);
 
   useEffect(() => {
@@ -418,7 +419,7 @@ export function OperationsView({
                   {readyWorlds.map((world) => <option key={world.id} value={world.id}>{world.name} · BDS {world.version}</option>)}
                 </select>
               </label>
-              <button type="button" className="nether-btn nether-btn--primary" disabled={!canOperate || busy !== null || !selectedWorld} onClick={() => void createSnapshot()}>
+              <button type="button" className="nether-btn nether-btn--primary" disabled={!canOperate || pipelineBusy || busy !== null || !selectedWorld} onClick={() => void createSnapshot()}>
                 {busy === 'snapshot-create' ? <Loader2 className="spin-soft" size={16} /> : <Save size={16} />} Créer un snapshot
               </button>
             </div>
@@ -437,7 +438,7 @@ export function OperationsView({
                       <a className="nether-btn nether-btn--quiet nether-btn--tiny" href={`/api/server/snapshots/${encodeURIComponent(snapshot.id)}/download`} aria-label={`Télécharger snapshot du ${humanDate(snapshot.createdAt)}`}><Download size={15} /> Télécharger</a>
                     )}
                     <button type="button" className="nether-btn nether-btn--quiet nether-btn--tiny" disabled={!canAdmin || !serverStopped || pipelineBusy || busy !== null} onClick={() => void restoreSnapshot(snapshot.id)} title={!serverStopped ? 'Arrête Bedrock avant de restaurer' : 'La sauvegarde actuelle sera créée avant restauration'}><RotateCcw size={15} /> Restaurer</button>
-                    <button type="button" className="nether-btn nether-btn--danger nether-btn--tiny" disabled={!canAdmin || busy !== null} onClick={() => void deleteSnapshot(snapshot.id)} aria-label={`Supprimer snapshot ${snapshot.id.slice(0, 8)}`}><Trash2 size={15} /></button>
+                    <button type="button" className="nether-btn nether-btn--danger nether-btn--tiny" disabled={!canAdmin || pipelineBusy || busy !== null} onClick={() => void deleteSnapshot(snapshot.id)} aria-label={`Supprimer snapshot ${snapshot.id.slice(0, 8)}`}><Trash2 size={15} /></button>
                   </div>
                 </article>
               ))}
