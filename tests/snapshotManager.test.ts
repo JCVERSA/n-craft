@@ -34,6 +34,7 @@ function configuration(): DeployConfiguration {
 class FakeBedrockConsole extends EventEmitter {
   isRunning = false;
   isReady = false;
+  pid: number | null = 1234;
   commands: string[] = [];
   responses: Array<string[] | null> = [];
 
@@ -98,7 +99,7 @@ test('creates a restorable .mcworld snapshot and backs up the current world befo
   const fixture = await makeFixture();
   context.after(() => rm(fixture.root, { recursive: true, force: true }));
   const consoleProcess = new BedrockConsole(path.join(fixture.root, 'data'));
-  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, consoleProcess, fixture.state);
+  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, consoleProcess, fixture.state, () => false);
   await snapshots.initialize();
   await snapshots.updateSettings({ ...snapshots.getSnapshot().settings, retentionPerWorld: 1 });
 
@@ -136,7 +137,7 @@ test('online snapshot follows hold → query → exact-length copy → resume, i
   bedrock.isRunning = true;
   bedrock.isReady = true;
   await fixture.state.updateServer({ status: 'running', pid: 1234, desiredRunning: true });
-  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, bedrock as unknown as BedrockConsole, fixture.state);
+  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, bedrock as unknown as BedrockConsole, fixture.state, () => false);
   await snapshots.initialize();
   bedrock.responses.push([
     'Data saved. Files are now ready to be copied.',
@@ -156,6 +157,42 @@ test('online snapshot follows hold → query → exact-length copy → resume, i
   assert.equal(bedrock.commands.at(-1), 'save resume', 'save resume is attempted even when copying fails');
 });
 
+test('snapshots refuse an ambiguous child/state or a different world while Bedrock is running', async (context) => {
+  const fixture = await makeFixture();
+  context.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const bedrock = new FakeBedrockConsole();
+  bedrock.isRunning = true;
+  bedrock.isReady = true;
+  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, bedrock as unknown as BedrockConsole, fixture.state, () => false);
+  await snapshots.initialize();
+
+  await fixture.state.updateServer({ status: 'running', pid: 5678 });
+  await assert.rejects(snapshots.createSnapshot(fixture.worldId), /ambigu/);
+  await fixture.state.updateServer({ status: 'running', pid: null });
+  await assert.rejects(snapshots.createSnapshot(fixture.worldId), /ambigu/);
+  bedrock.isRunning = false;
+  await fixture.state.updateServer({ status: 'running', pid: 1234 });
+  await assert.rejects(snapshots.createSnapshot(fixture.worldId), /ambigu/);
+
+  bedrock.isRunning = true;
+  await fixture.state.updateServer({ status: 'running', pid: 1234 });
+  const other = await fixture.manager.resolveForDeployment(configuration(), { mode: 'new', name: 'Other world' });
+  const otherDirectory = path.join(fixture.manager.worldsDirectory, other.configuration.levelName);
+  await mkdir(path.join(otherDirectory, 'db'), { recursive: true });
+  await writeFile(path.join(otherDirectory, 'level.dat'), 'other-level');
+  await writeFile(path.join(otherDirectory, 'db', 'CURRENT'), 'other-database');
+  await assert.rejects(snapshots.createSnapshot(other.worldId), /Arrête Bedrock.*autre monde/);
+  assert.deepEqual(bedrock.commands, [], 'no save command or unsafe offline capture is attempted');
+  assert.equal(snapshots.getSnapshot().snapshots.length, 0);
+  assert.equal(await readFile(path.join(otherDirectory, 'db', 'CURRENT'), 'utf8'), 'other-database');
+  assert.equal(await readFile(path.join(fixture.worldDirectory, 'level.dat'), 'utf8'), 'level-original');
+
+  bedrock.isRunning = false;
+  bedrock.isReady = false;
+  await fixture.state.updateServer({ status: 'stopped', pid: null });
+  assert.equal((await snapshots.createSnapshot(other.worldId)).worldId, other.worldId, 'other worlds remain available for stopped snapshots');
+});
+
 test('shutdown waits for an in-flight online snapshot to send save resume', async (context) => {
   const fixture = await makeFixture();
   context.after(() => rm(fixture.root, { recursive: true, force: true }));
@@ -163,7 +200,7 @@ test('shutdown waits for an in-flight online snapshot to send save resume', asyn
   bedrock.isRunning = true;
   bedrock.isReady = true;
   await fixture.state.updateServer({ status: 'running', pid: 1234, desiredRunning: true });
-  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, bedrock as unknown as BedrockConsole, fixture.state);
+  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, bedrock as unknown as BedrockConsole, fixture.state, () => false);
   await snapshots.initialize();
   bedrock.responses.push([
     'Data saved. Files are now ready to be copied.',
@@ -190,7 +227,7 @@ test('online snapshot preserves Bedrock pack bindings and root sidecars across r
   bedrock.isRunning = true;
   bedrock.isReady = true;
   await fixture.state.updateServer({ status: 'running', pid: 1234, desiredRunning: true });
-  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, bedrock as unknown as BedrockConsole, fixture.state);
+  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, bedrock as unknown as BedrockConsole, fixture.state, () => false);
   await snapshots.initialize();
 
   // BDS save query omits pack JSONs and may include levelname.txt.
@@ -213,3 +250,17 @@ test('online snapshot preserves Bedrock pack bindings and root sidecars across r
   assert.equal(await readFile(path.join(fixture.worldDirectory, 'levelname.txt'), 'utf8'), 'Snapshot world\n');
 });
 
+
+test('duplicate snapshot requests are rejected while a world reservation is held', async (context) => {
+  const fixture = await makeFixture();
+  context.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const bedrock = new FakeBedrockConsole();
+  const snapshots = new BedrockSnapshotManager(path.join(fixture.root, 'data'), fixture.manager, bedrock as unknown as BedrockConsole, fixture.state, () => false);
+  await snapshots.initialize();
+  const first = snapshots.createSnapshot(fixture.worldId);
+  assert.equal(fixture.manager.isBusy, true);
+  await assert.rejects(snapshots.createSnapshot(fixture.worldId), (error: unknown) => (error as { statusCode?: number }).statusCode === 409);
+  assert.ok((await first).id);
+  assert.equal(snapshots.listForWorld(fixture.worldId).length, 1);
+  await snapshots.shutdown();
+});

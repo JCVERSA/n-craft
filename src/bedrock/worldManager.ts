@@ -6,6 +6,7 @@ import yazl from 'yazl';
 import type { DeployConfiguration, ManagedWorld, WorldSelection, WorldSource } from '../types/backend.ts';
 import { validateDeployConfiguration } from './configWriter.ts';
 import { extractZipSafely } from './extractArchive.ts';
+import { assertCurrentWorldConfiguration, CurrentWorldPreflightError } from './currentWorldPreflight.ts';
 
 const MANIFEST_SCHEMA = 1;
 const FOLDER_PREFIX = 'ncraft_';
@@ -493,6 +494,34 @@ export class WorldManager {
     this.records.push(record);
     await this.writeManifest();
     return record;
+  }
+
+  /**
+   * Read-only, point-in-time preflight. It does not select or start the world:
+   * the existing deploy path has no crash-atomic configuration rollback or
+   * version-independent confirmation of which world Bedrock actually loaded.
+   */
+  async validateResumeCandidate(id: string, active: DeployConfiguration): Promise<{ id: string; name: string; version: string }> {
+    if (this.isBusy) throw new WorldManagerError('Une autre opération protège actuellement les mondes.', 409);
+    return this.withExclusiveOperation(async () => {
+      const record = this.getRecord(id);
+      if (!record.version || record.version !== active.version) {
+        throw new WorldManagerError('Ce monde doit être associé à la version BDS actuellement installée.', 409);
+      }
+      if (record.folder === active.levelName) throw new WorldManagerError('Ce monde est déjà sélectionné dans la configuration active.', 409);
+      await assertNoSymlinkInPath(this.worldsDirectory);
+      const root = path.join(this.worldsDirectory, record.folder);
+      if (!await isWorldDirectory(root)) throw new WorldManagerError('Ce monde est absent ou incomplet : level.dat et db sont nécessaires.', 409);
+      await assertNoUnsafeEntries(root);
+
+      try {
+        await assertCurrentWorldConfiguration(this.serverDirectory, active.levelName);
+      } catch (error) {
+        if (error instanceof CurrentWorldPreflightError) throw new WorldManagerError(error.message, 409);
+        throw error;
+      }
+      return { id: record.id, name: record.name, version: record.version };
+    });
   }
 
   async resolveForDeployment(configuration: DeployConfiguration, selection: WorldSelection): Promise<{ configuration: DeployConfiguration; worldId: string }> {

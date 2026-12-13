@@ -24,7 +24,7 @@ test('production WebSocket accepts forwarded HTTPS only from its configured peer
     { headers: {} } as Request);
   class Stub extends EventEmitter { getRecentLines() { return []; } }
   const server = createServer();
-  const gateway = attachConsoleWebSocket(server, auth, new Stub() as unknown as BedrockConsole, new StateStore(os.tmpdir()), undefined,
+  const gateway = attachConsoleWebSocket(server, auth, new Stub() as unknown as BedrockConsole, new StateStore(os.tmpdir()), () => false, undefined,
     (address, hop) => address === '127.0.0.1' && hop === 0);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   context.after(async () => {

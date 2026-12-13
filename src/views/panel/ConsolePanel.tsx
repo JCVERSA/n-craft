@@ -75,18 +75,20 @@ export function ConsolePanel({
               value={command}
               onChange={(event) => onCommandChange(event.target.value)}
               maxLength={1000}
-              disabled={!canOperate || !serverRunning}
+              disabled={!canOperate || !serverRunning || !consoleConnected}
               aria-label="Commande Bedrock"
-              placeholder={serverRunning ? 'Commande Bedrock (sans /)' : 'Le serveur doit être en ligne pour envoyer une commande'}
+              placeholder={!consoleConnected ? 'Console déconnectée' : serverRunning ? 'Commande Bedrock (sans /)' : 'Le serveur doit être en ligne pour envoyer une commande'}
             />
           </label>
-          <motion.button type="submit" disabled={!canOperate || !serverRunning || !command.trim()} whileTap={reduceMotion ? undefined : { scale: 0.95 }} className="nether-btn nether-btn--primary">
+          <motion.button type="submit" disabled={!canOperate || !serverRunning || !consoleConnected || !command.trim()} whileTap={reduceMotion ? undefined : { scale: 0.95 }} className="nether-btn nether-btn--primary">
             <ArrowRight size={16} /> Envoyer
           </motion.button>
         </form>
         <p className="console-footnote">
           Aucun shell n’est lancé : l’envoi demande une écriture sur stdin de bedrock_server et ne confirme pas l’exécution ni son résultat.
           {canOperate && !canAdmin ? ' Les opérateurs sont limités à say, tell, msg, w, me et list ; toutes les autres commandes nécessitent un administrateur.' : ''}
+          {' Les commandes console sont suspendues pendant une opération ou une sauvegarde.'}
+          {canAdmin ? ' Une commande brute envoyée avant peut encore agir après : privilégie les contrôles du panneau pour arrêter ou sauvegarder Bedrock.' : ''}
         </p>
       </NetherCard>
     </motion.div>

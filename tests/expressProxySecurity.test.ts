@@ -40,7 +40,7 @@ test('Express HTTP and WebSocket use the actual trusted peer, not spoofed forwar
   app.post('/protected', requireSameOrigin, (_request, response) => response.json({ ok: true }));
   const server = createServer(app);
   class Stub extends EventEmitter { getRecentLines() { return []; } }
-  const gateway = attachConsoleWebSocket(server, auth, new Stub() as unknown as BedrockConsole, new StateStore(os.tmpdir()), undefined, trust);
+  const gateway = attachConsoleWebSocket(server, auth, new Stub() as unknown as BedrockConsole, new StateStore(os.tmpdir()), () => false, undefined, trust);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   context.after(async () => {

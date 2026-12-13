@@ -109,7 +109,8 @@ export function validateDeployConfiguration(input: unknown, allowedVersions: Rea
 
 /**
  * Writes initial settings, or fills only missing files when preserving an existing
- * server. Network ports, online-mode and allow-list remain application-controlled.
+ * server. Fresh files use default ports and disable online-mode/allow-list;
+ * existing files and unrelated properties are preserved, not runtime-verified.
  */
 export async function writeBedrockConfiguration(
   serverDirectory: string,

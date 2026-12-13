@@ -30,7 +30,7 @@ import SwipeToast from '../components/SwipeToast.jsx';
 import { login as loginToPanel, logout as logoutFromPanel, restoreSession } from '../api/auth.ts';
 import { advanceSessionEpoch, captureSessionGuard, isInterruptedRequest, onSessionUnauthorized } from '../api/client.ts';
 import { consoleWebSocketUrl, parseConsoleMessage } from '../api/console.ts';
-import { parseStatusResponse, parseVersionList, parseWorld, parseWorldList } from '../api/contracts.ts';
+import { parseRestartResult, parseResumePreflight, parseStatusResponse, parseVersionList, parseWorld, parseWorldList } from '../api/contracts.ts';
 import { permissionsForSession } from '../api/permissions.ts';
 import type {
   AuthStatus,
@@ -190,6 +190,9 @@ export function LivePanelView() {
   const [worldImportName, setWorldImportName] = useState('');
   const [worldImportVersion, setWorldImportVersion] = useState('');
   const [worldBusyId, setWorldBusyId] = useState<string | null>(null);
+  const [resumePreflight, setResumePreflight] = useState<{ id: string; name: string; version: string } | null>(null);
+  const preflightIntentRef = useRef<symbol | null>(null);
+  const preflightGenerationRef = useRef(0);
   const [worldSwipeNonce, setWorldSwipeNonce] = useState<Record<string, number>>({});
   const [worldManagerError, setWorldManagerError] = useState('');
   const [renameWorldId, setRenameWorldId] = useState<string | null>(null);
@@ -202,7 +205,9 @@ export function LivePanelView() {
   const [catalogReadError, setCatalogReadError] = useState('');
   const [chatbotBusy, setChatbotBusy] = useState(false);
   const [chatbotFeedback, setChatbotFeedback] = useState('');
-  const [busyAction, setBusyAction] = useState<'deploy' | 'save-config' | 'start' | 'stop' | 'playit' | 'portwarp' | 'logout' | null>(null);
+  const [busyAction, setBusyAction] = useState<'deploy' | 'save-config' | 'start' | 'stop' | 'restart' | 'playit' | 'portwarp' | 'logout' | null>(null);
+  // Also guard the interval before React renders, including confirmation dialogs.
+  const lifecycleIntentRef = useRef<symbol | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLog[]>([]);
   const [consoleConnected, setConsoleConnected] = useState(false);
   const [command, setCommand] = useState('');
@@ -237,7 +242,11 @@ export function LivePanelView() {
     setAssignWorldVersion({});
     setWorldSwipeNonce({});
     setWorldBusyId(null);
+    setResumePreflight(null);
+    preflightIntentRef.current = null;
+    preflightGenerationRef.current += 1;
     setBusyAction(null);
+    lifecycleIntentRef.current = null;
     setChatbotBusy(false);
     setChatbotFeedback('');
     setConsoleLogs([]);
@@ -284,6 +293,12 @@ export function LivePanelView() {
   const activeConfig = status?.state.activeConfig;
   const isExistingDeployment = Boolean(activeConfig);
 
+  useEffect(() => {
+    // A preflight is a point-in-time check, not a durable world selection.
+    preflightGenerationRef.current += 1;
+    setResumePreflight(null);
+  }, [status?.state.server.status, status?.deployBusy, activeConfig?.version, activeConfig?.levelName, worlds]);
+
   const applyStatus = useCallback((nextStatus: StatusResponse) => {
     setStatus((current) => current && areJsonValuesEqual(current, nextStatus) ? current : nextStatus);
   }, []);
@@ -306,7 +321,9 @@ export function LivePanelView() {
     || status?.state.pipeline.status === 'running'
     || busyAction === 'deploy'
     || busyAction === 'save-config'
-    || busyAction === 'start',
+    || busyAction === 'start'
+    || busyAction === 'stop'
+    || busyAction === 'restart',
   );
   const currentStepIndex = useMemo(
     () => pipelineSteps.findIndex((step) => step.id === status?.state.pipeline.step),
@@ -320,7 +337,9 @@ export function LivePanelView() {
       const result = await apiRequest('/api/server/worlds', { parse: parseWorldList });
       if (!isCurrentSession()) throw new ApiError('Réponse d’une session précédente ignorée.', 0, 'aborted');
       if (requestId !== worldRequestRef.current) return [];
-      setWorlds(result.worlds);
+      // Keep an unchanged list stable so a routine poll does not invalidate a
+      // point-in-time preflight, but discard that result when the list changes.
+      setWorlds((current) => areJsonValuesEqual(current, result.worlds) ? current : result.worlds);
       setWorldsLoad('ready');
       setWorldManagerError('');
       return result.worlds;
@@ -336,6 +355,29 @@ export function LivePanelView() {
       return [];
     }
   }, []);
+
+  const handleResumePreflight = async (world: ManagedWorld) => {
+    if (preflightIntentRef.current || worldBusyId !== null) return;
+    const intent = Symbol('world-preflight');
+    preflightIntentRef.current = intent;
+    const isCurrentSession = captureSessionGuard();
+    const generation = preflightGenerationRef.current;
+    const busyKey = `preflight-${world.id}`;
+    setWorldBusyId(busyKey);
+    setWorldManagerError('');
+    setResumePreflight(null);
+    try {
+      const result = await apiRequest(`/api/server/worlds/${encodeURIComponent(world.id)}/resume-preflight`, { parse: parseResumePreflight });
+      if (!isCurrentSession() || generation !== preflightGenerationRef.current) return;
+      if (result.world.id !== world.id) throw new Error('La vérification retournée ne correspond pas au monde demandé.');
+      setResumePreflight(result.world);
+    } catch (error) {
+      if (isCurrentSession() && generation === preflightGenerationRef.current && !isInterruptedRequest(error)) setWorldManagerError((error as Error).message);
+    } finally {
+      if (preflightIntentRef.current === intent) preflightIntentRef.current = null;
+      if (isCurrentSession()) setWorldBusyId((current) => current === busyKey ? null : current);
+    }
+  };
 
   const fetchWorldPacks = useCallback(async (worldId: string) => (
     apiRequest<WorldBedrockPacksSnapshot>(`/api/server/worlds/${encodeURIComponent(worldId)}/packs`)
@@ -784,19 +826,19 @@ export function LivePanelView() {
       seed: targetWorld ? targetWorld.seed ?? '' : configuration.seed,
     };
     const worldDescription = targetWorld
-      ? `Reprendre « ${targetWorld.name} » avec son dossier et sa progression existants (BDS ${targetWorld.version}).`
-      : `Créer un nouveau monde « ${newWorldName.trim()} » dédié à BDS ${configuration.version}.`;
+      ? `Demander l’ouverture du dossier existant « ${targetWorld.name} » (BDS ${targetWorld.version}). Le chargement effectif de ce monde n’est pas vérifié ; une interruption peut nécessiter une inspection manuelle. Vérifie tes sauvegardes indépendantes.`
+      : `Demander la création d’un monde « ${newWorldName.trim()} » pour BDS ${configuration.version}.`;
     const versionOperation = !currentConfig || currentConfig.version !== configuration.version;
     const confirmationMessage = [
       `Destination serveur : ${status?.serverDirectory ?? 'BEDROCK_SERVER_DIR'}.`,
       worldDescription,
       versionOperation
         ? isExistingDeployment
-          ? 'Mise à jour non destructive : les mondes, sauvegardes, packs, permissions et fichiers inconnus sont conservés. Les réglages modifiés seront appliqués.'
-          : 'Première installation : aucun monde ni fichier existant ne sera supprimé ou remplacé.'
+          ? 'Mise à jour sur l’installation existante : les réglages modifiés seront appliqués. Vérifie tes sauvegardes indépendantes avant de continuer ; le chargement du monde n’est pas confirmé.'
+          : 'Première configuration demandée : vérifie les fichiers existants et tes sauvegardes indépendantes avant de continuer.'
         : 'Le binaire BDS déjà installé sera réutilisé ; aucun téléchargement de version ne sera effectué.',
-      'Bedrock doit être arrêté. Après cette opération, il démarrera automatiquement; le tunnel restera actif.',
-      status?.system.memoryWarning ? 'Le conteneur est sous le budget mémoire recommandé ; un arrêt OOM est possible.' : '',
+      'Bedrock doit être arrêté. Le panneau tentera ensuite de le démarrer ; une demande acceptée ne confirme pas son démarrage ni le monde chargé. Le tunnel n’est pas arrêté par cette action.',
+      status?.system.memoryWarning ? 'L’environnement du panneau est sous le budget mémoire recommandé ; un arrêt OOM est possible.' : '',
       status?.system.diskWarning && versionOperation ? `Espace disque détecté : DATA_DIR ${formatBytes(status.system.dataDiskFreeBytes)} libres / ${formatBytes(status.system.dataDiskRequiredBytes)} estimés${status.system.sharedDiskVolume === false ? ` ; BEDROCK_SERVER_DIR ${formatBytes(status.system.serverDiskFreeBytes)} libres / ${formatBytes(status.system.serverDiskRequiredBytes)} estimés` : status.system.sharedDiskVolume === null ? ' ; volume de BEDROCK_SERVER_DIR incertain' : ' ; volume partagé, archive + extraction incluses'}. Le déploiement reste autorisé, mais peut échouer si le volume est plein.` : '',
     ].filter(Boolean).join('\n\n');
     const confirmed = await dialogs.confirm({
@@ -1245,40 +1287,94 @@ export function LivePanelView() {
   };
 
   const handleStart = async () => {
+    if (lifecycleIntentRef.current) return;
+    const intent = Symbol('start');
+    lifecycleIntentRef.current = intent;
     const isCurrentSession = captureSessionGuard();
     setBusyAction('start');
     setNotice('');
     setFormError('');
     try {
       await apiRequest('/api/server/start', { method: 'POST', body: '{}' });
-      setNotice('Démarrage accepté. Le monde existant est conservé ; suis l’état et les logs dans le dashboard.');
+      setNotice('Démarrage accepté, chargement du monde non vérifié. Consulte l’état et les logs et conserve des sauvegardes indépendantes.');
       await refreshStatus();
     } catch (error) {
       if (!isInterruptedRequest(error)) setNotice((error as Error).message);
     } finally {
+      if (lifecycleIntentRef.current === intent) lifecycleIntentRef.current = null;
       if (isCurrentSession()) setBusyAction(null);
     }
   };
 
   const handleStop = async () => {
+    if (lifecycleIntentRef.current) return;
+    const intent = Symbol('stop');
+    lifecycleIntentRef.current = intent;
     const isCurrentSession = captureSessionGuard();
-    const confirmed = await dialogs.confirm({
-      title: 'Arrêter le serveur Bedrock ?',
-      message: `Seul bedrock_server sera arrêté. Le tunnel ${tunnelProvider} restera en fonctionnement et le monde sera conservé.`,
-      eyebrow: 'ARRÊT GRACIEUX · BEDROCK',
-      tone: 'warning',
-      confirmLabel: 'Arrêter Bedrock',
-      cancelLabel: 'Garder le serveur en ligne',
-    });
-    if (!confirmed || !isCurrentSession()) return;
-    setBusyAction('stop');
-    setNotice('');
     try {
+      const confirmed = await dialogs.confirm({
+        title: 'Arrêter le serveur Bedrock ?',
+        message: `Le panneau demandera à Bedrock de s’arrêter sans couper le tunnel ${tunnelProvider}. Si la commande ne répond pas, il peut envoyer SIGTERM puis SIGKILL, au risque d’interrompre une sauvegarde. Vérifie l’état et les sauvegardes avant de poursuivre.`,
+        eyebrow: 'ARRÊT · BEDROCK',
+        tone: 'warning',
+        confirmLabel: 'Arrêter Bedrock',
+        cancelLabel: 'Garder le serveur en ligne',
+      });
+      if (!confirmed || !isCurrentSession()) return;
+      setBusyAction('stop');
+      setNotice('');
       await apiRequest('/api/server/stop', { method: 'POST', body: '{}' });
       await refreshStatus();
     } catch (error) {
       if (!isInterruptedRequest(error)) setNotice((error as Error).message);
     } finally {
+      if (lifecycleIntentRef.current === intent) lifecycleIntentRef.current = null;
+      if (isCurrentSession()) setBusyAction(null);
+    }
+  };
+
+  const handleRestart = async () => {
+    if (lifecycleIntentRef.current) return;
+    const intent = Symbol('restart');
+    lifecycleIntentRef.current = intent;
+    const isCurrentSession = captureSessionGuard();
+    try {
+      const confirmed = await dialogs.confirm({
+        title: 'Redémarrer le serveur Bedrock ?',
+        message: `Les joueurs seront déconnectés pendant l’arrêt puis le redémarrage. Cette action ne modifie pas volontairement les fichiers du monde ni le tunnel ${tunnelProvider} ; un arrêt ou un démarrage peut échouer.`,
+        eyebrow: 'REDÉMARRAGE · BEDROCK',
+        tone: 'warning',
+        confirmLabel: 'Redémarrer Bedrock',
+        cancelLabel: 'Annuler',
+      });
+      if (!confirmed || !isCurrentSession()) return;
+      setBusyAction('restart');
+      setFormError('');
+      setNotice('Redémarrage en cours ; attends la confirmation de Bedrock.');
+      await apiRequest('/api/server/restart', {
+        method: 'POST', body: JSON.stringify({ confirm: 'RESTART_BEDROCK' }),
+        expectedStatus: 200, parse: parseRestartResult,
+      });
+      if (!isCurrentSession()) return;
+      // The response describes the server at completion time, not necessarily
+      // now. Refresh instead of overwriting a newer poll with a delayed reply.
+      setNotice('Bedrock a signalé son démarrage à la fin du redémarrage ; son état peut avoir changé depuis.');
+      await refreshStatus();
+    } catch (error) {
+      if (!isInterruptedRequest(error) && isCurrentSession()) {
+        const apiError = error instanceof ApiError ? error : null;
+        setNotice('');
+        if (apiError?.status === 504) {
+          setFormError('Délai dépassé pendant l’arrêt ou le démarrage de Bedrock. Le redémarrage n’est pas confirmé ; vérifie l’état et les journaux.');
+        } else if (apiError?.kind === 'network' || apiError?.kind === 'timeout' || apiError?.kind === 'invalid-response') {
+          setFormError('Résultat du redémarrage non confirmé : l’opération peut encore être en cours. Vérifie l’état avant de réessayer.');
+        } else {
+          setFormError(apiError?.status === 502 ? 'Le redémarrage a échoué ou n’a pas été confirmé. Vérifie l’état et les journaux.' : (error as Error).message);
+        }
+        await refreshStatus().catch(() => undefined);
+      }
+    } finally {
+      if (lifecycleIntentRef.current === intent) lifecycleIntentRef.current = null;
       if (isCurrentSession()) setBusyAction(null);
     }
   };
@@ -1292,9 +1388,13 @@ export function LivePanelView() {
       setConsoleError('Console WebSocket déconnectée.');
       return;
     }
-    socket.send(JSON.stringify({ type: 'command', command: value }));
-    setCommand('');
-    setConsoleError('');
+    try {
+      socket.send(JSON.stringify({ type: 'command', command: value }));
+      setCommand('');
+      setConsoleError('');
+    } catch {
+      setConsoleError('L’envoi WebSocket a échoué. La commande n’est pas confirmée ; vérifie la console avant de réessayer.');
+    }
   };
 
   const addAdminField = () => {
@@ -1429,7 +1529,7 @@ export function LivePanelView() {
                 : hasVersionChange
                   ? 'Mettre à jour & démarrer'
                   : hasWorldChange
-                    ? selectedWorld ? 'Reprendre ce monde & démarrer' : 'Créer & démarrer le monde'
+                    ? selectedWorld ? 'Demander le démarrage de ce monde' : 'Créer & démarrer le monde'
                     : hasSettingsChanges ? 'Enregistrer les réglages' : 'Aucun changement';
   const providerName = !status ? 'indisponible' : tunnelProvider === 'portwarp' ? 'Portwarp' : tunnelProvider === 'localtonet' ? 'Localtonet' : 'Playit';
   const versionEntry = activeConfig?.version
@@ -1441,6 +1541,8 @@ export function LivePanelView() {
   const serverInTransition = server?.status === 'starting' || server?.status === 'stopping';
   const startDisabled = !canOperate || isPipelineBusy || !activeConfig || !system?.bedrockBinary.ok || bedrockMayBeRunning || serverInTransition || busyAction === 'stop';
   const stopDisabled = !canOperate || isPipelineBusy || busyAction === 'stop' || !bedrockMayBeRunning;
+  const restartDisabled = !canOperate || isPipelineBusy || server?.status !== 'running' || !activeConfig
+    || !system?.bedrockBinary.ok || scheduler?.phase === 'countdown' || scheduler?.phase === 'restarting';
   const chatbot = status?.chatbot;
   const chatbotPillStatus = !chatbot ? 'unknown' : chatbot.status === 'online' ? 'running'
     : chatbot.status === 'failed' ? 'failed'
@@ -1490,12 +1592,12 @@ export function LivePanelView() {
               key={visibleError ? 'error' : 'notice'}
               role={visibleError ? 'alert' : 'status'}
               aria-live={visibleError ? 'assertive' : 'polite'}
-              className={`nether-banner ${visibleError ? 'nether-banner--danger' : 'nether-banner--success'}`}
+              className={`nether-banner ${visibleError ? 'nether-banner--danger' : busyAction === 'restart' ? '' : 'nether-banner--success'}`}
               initial={reduceMotion ? false : { opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reduceMotion ? undefined : { opacity: 0, y: -8 }}
             >
-              {visibleError ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}
+              {visibleError ? <AlertTriangle size={18} /> : busyAction === 'restart' ? <Loader2 className="spin-soft" size={18} /> : <CheckCircle2 size={18} />}
               <span>{visibleError || notice}</span>
               <button type="button" onClick={() => { setNotice(''); setFormError(''); setStatusReadError(''); setCatalogReadError(''); }} aria-label="Fermer le message"><X size={17} /></button>
             </motion.div>
@@ -1527,6 +1629,7 @@ export function LivePanelView() {
               server={server}
               startDisabled={startDisabled}
               stopDisabled={stopDisabled}
+              restartDisabled={restartDisabled}
               busyAction={busyAction}
               scheduler={scheduler}
               providerName={providerName}
@@ -1544,6 +1647,7 @@ export function LivePanelView() {
               versionEntry={versionEntry}
               onStart={() => { void handleStart(); }}
               onStop={() => { void handleStop(); }}
+              onRestart={() => { void handleRestart(); }}
               onSwitchPanel={switchPanel}
               onCopy={(value, label) => { void handleCopy(value, label); }}
               onPlayitSetup={() => { void handlePlayitSetup(); }}
@@ -1625,6 +1729,7 @@ export function LivePanelView() {
                 activeWorld={activeWorld}
                 startDisabled={startDisabled}
                 worldManagerError={worldManagerError}
+                resumePreflight={resumePreflight}
                 worldVersionOptions={worldVersionOptions}
                 worldImportVersion={worldImportVersion}
                 worldImportName={worldImportName}
@@ -1654,6 +1759,7 @@ export function LivePanelView() {
                 onImportWorld={() => { void handleImportWorld(); }}
                 onChooseNewWorld={chooseNewWorld}
                 onChooseWorld={chooseWorld}
+                onValidateResume={(world) => { void handleResumePreflight(world); }}
                 onStartServer={() => { void handleStart(); }}
                 onExportWorld={handleExportWorld}
                 onStartRenameWorld={(world) => { setRenameWorldId(world.id); setRenameWorldValue(world.name); }}
@@ -1722,7 +1828,7 @@ export function LivePanelView() {
           {activeSection === 'operations' && (
             <Suspense fallback={<PanelLoadingFallback label="Chargement des opérations…" />}>
               <OperationsView
-                key={`${authStatus?.username ?? ''}:${panelRole ?? ''}`}
+                key={`operations:${authStatus?.username ?? ''}:${panelRole ?? ''}`}
                 role={panelRole}
                 authStatus={authStatus}
                 worlds={worlds}
@@ -1735,7 +1841,7 @@ export function LivePanelView() {
                 refreshStatus={refreshStatus}
                 onNotify={notifyPanel}
               />
-              <RuntimeSettingsControls key={`${authStatus?.username ?? ''}:${panelRole ?? ''}`} canAdmin={canAdmin} />
+              <RuntimeSettingsControls key={`runtime:${authStatus?.username ?? ''}:${panelRole ?? ''}`} canAdmin={canAdmin} />
             </Suspense>
           )}
         </section>

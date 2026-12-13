@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { BedrockMetricsChart } from '../../components/BedrockMetricsChart.tsx';
 import { NetherCard } from '../../components/NetherCard.tsx';
+import { LocalQuickNote } from '../../components/LocalQuickNote.tsx';
 import { ServerIdentityDeck } from '../../components/ServerIdentityDeck.tsx';
 import { OverviewTelemetry } from '../../components/OverviewTelemetry.tsx';
 import { InteractiveThreeCards } from '../../components/uiverse/InteractiveThreeCards.tsx';
@@ -50,6 +51,7 @@ export interface OverviewPanelProps {
   server: PersistentPanelState['server'] | undefined;
   startDisabled: boolean;
   stopDisabled: boolean;
+  restartDisabled: boolean;
   busyAction: string | null;
   scheduler: ScheduledRestartSnapshot | undefined;
   providerName: string;
@@ -67,6 +69,7 @@ export interface OverviewPanelProps {
   versionEntry: PublicVersion | undefined;
   onStart: () => void;
   onStop: () => void;
+  onRestart: () => void;
   onSwitchPanel: (tab: PanelTabId) => void;
   onCopy: (value: string, label: string) => void;
   onPlayitSetup: () => void;
@@ -83,6 +86,7 @@ export function OverviewPanel({
   server,
   startDisabled,
   stopDisabled,
+  restartDisabled,
   busyAction,
   scheduler,
   providerName,
@@ -100,6 +104,7 @@ export function OverviewPanel({
   versionEntry,
   onStart,
   onStop,
+  onRestart,
   onSwitchPanel,
   onCopy,
   onPlayitSetup,
@@ -114,9 +119,9 @@ export function OverviewPanel({
       transition={reduceMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
     >
       <ServerIdentityDeck server={server} config={activeConfig} world={activeWorld} pipelineBusy={isPipelineBusy}
-        startDisabled={startDisabled} stopDisabled={stopDisabled} busyAction={busyAction} scheduler={scheduler}
+        startDisabled={startDisabled} stopDisabled={stopDisabled} restartDisabled={restartDisabled} busyAction={busyAction} scheduler={scheduler}
         providerName={providerName} address={activeTunnel?.address} canOperate={canOperate}
-        onStart={onStart} onStop={onStop} onSwitchPanel={onSwitchPanel} onCopy={onCopy} />
+        onStart={onStart} onStop={onStop} onRestart={onRestart} onSwitchPanel={onSwitchPanel} onCopy={onCopy} />
       <OverviewTelemetry server={server} config={activeConfig} worlds={worlds} worldsReady={worldsReady} monitoring={monitoring} system={system} />
       <InteractiveThreeCards server={server} version={activeConfig?.version} world={activeWorld} snapshots={snapshots}
         providerName={providerName} tunnelStatus={activeTunnel?.status} monitoring={monitoring} onSelect={onSwitchPanel} />
@@ -153,7 +158,7 @@ export function OverviewPanel({
           id="network"
           title={`Relais ${providerName}`}
           eyebrow="ACCÈS BEDROCK · UDP 19132"
-          description="Adresse publique du tunnel sélectionné"
+          description="État et adresse rapportés par l’agent du tunnel sélectionné ; la joignabilité publique n’est pas confirmée."
           icon={Wifi}
           accent="soul"
           className="tunnel-card"
@@ -178,7 +183,7 @@ export function OverviewPanel({
             )}
           </div>
           <div className="tunnel-meta-row">
-            <span>Destination locale</span>
+            <span>Cible locale attendue</span>
             <code>127.0.0.1:19132/UDP</code>
           </div>
 
@@ -237,7 +242,7 @@ export function OverviewPanel({
             <p className="nether-callout nether-callout--warning"><AlertTriangle size={17} />Crée et démarre dans Localtonet un tunnel UDP vers 127.0.0.1:19132. Son adresse apparaîtra ici.</p>
           )}
           {tunnelProvider === 'localtonet' && localtonet?.status === 'configuration_missing' && (
-            <p className="nether-callout nether-callout--warning"><AlertTriangle size={17} />Vérifie le client Localtonet et configure LOCALTONET_AUTH_TOKEN ainsi que LOCALTONET_API_KEY dans le .env du conteneur, puis redémarre le panneau.</p>
+            <p className="nether-callout nether-callout--warning"><AlertTriangle size={17} />Vérifie le client Localtonet et configure LOCALTONET_AUTH_TOKEN ainsi que LOCALTONET_API_KEY dans le .env du serveur, puis redémarre le panneau.</p>
           )}
           {tunnelProvider === 'localtonet' && localtonet?.error && <p role="status" className="inline-error">{localtonet.error}</p>}
           {tunnelProvider === 'playit' && playitSetup?.claimUrl && (
@@ -275,6 +280,7 @@ export function OverviewPanel({
       </section>
 
       <OverviewActivityCalendar activity={activity} snapshots={snapshots} scheduler={scheduler} onSelect={onSwitchPanel} />
+      <LocalQuickNote />
     </motion.div>
   );
 }

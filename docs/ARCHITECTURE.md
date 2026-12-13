@@ -1,6 +1,6 @@
 # Nebula Craft — Architecture & Security Reference
 
-Nebula Craft (`n-craft`) is a single-instance control panel for **Minecraft Bedrock Dedicated Server (BDS)** designed to run inside an existing Debian/Ubuntu `x86_64` container without Docker-in-Docker or an external database.
+Nebula Craft (`n-craft`) is a single-instance control panel for **Minecraft Bedrock Dedicated Server (BDS)** designed for an existing Debian/Ubuntu `x86_64` environment without Docker-in-Docker or an external database. The intended VPS deployment is manual and was not tested in Phase 3D.
 
 ---
 
@@ -126,10 +126,12 @@ The default action moves the entire clone to a unique sibling backup and reports
 
 ## 6. Storage & Safety Invariants
 
+The [Phase 3D operations note](PHASE_3D_OPERATIONS.md) describes restart semantics, world-resume preflight and the remaining safe-switch blockers. These are in-process protections, not guarantees against external writers or host/storage failure.
+
 1. **Non-destructive `BEDROCK_SERVER_DIR`**: `assertSafeServerDirectory` requires `path.basename(BEDROCK_SERVER_DIR) === 'server'`, forbids overlap with `DATA_DIR` or the repository root, and checks every ancestor against symlinks before mutating files.
-2. **Version-isolated worlds**: Each managed world in `data/worlds.json` is bound to an exact BDS version and a server-generated folder (`worlds/ncraft_<hex>`), preventing accidental cross-version LevelDB corruption.
+2. **Version-associated worlds**: New managed worlds receive a server-generated folder (`worlds/ncraft_<hex>`); legacy worlds may have other safe names or an unassigned version. The panel checks recorded version associations, but they do not independently prove which binary or world was loaded or prevent every form of LevelDB corruption.
 3. **Online snapshot consistency (`src/bedrock/snapshots.ts`)**:
-   - Sends `save hold`, polls `save query`, copies exact byte lengths for `db/*` and root world metadata (`ONLINE_WORLD_ROOT_FILES`), captures existing non-symlink root sidecar files (`world_behavior_packs.json`, `world_resource_packs.json`, pack history, `levelname.txt`, world icon) within strict entry/byte/disk-headroom limits, and guarantees `save resume` execution in `finally` (including during `SIGTERM`/`SIGINT` shutdown).
+   - Sends `save hold`, polls `save query`, copies exact byte lengths for `db/*` and root world metadata (`ONLINE_WORLD_ROOT_FILES`), captures existing non-symlink root sidecar files (`world_behavior_packs.json`, `world_resource_packs.json`, pack history, `levelname.txt`, world icon) within strict entry/byte/disk-headroom limits, and attempts `save resume` in `finally` (including graceful `SIGTERM`/`SIGINT` shutdown). Delivery cannot be guaranteed if the child or host has already failed.
 4. **Legacy OpenSSL 1.1 isolation (`src/bedrock/runtimeDependencies.ts`)**:
    - Inspects `bedrock_server` ELF `DT_NEEDED` entries via `ldd`. Only when `libssl.so.1.1` / `libcrypto.so.1.1` are missing does it fetch `focal-updates` metadata, verify Canonical's pinned OpenPGP signature (`InRelease` floor `2025-01-01`, max 24h future skew, minimum patch `1.1.1f-1ubuntu2.22`) and SHA-256 package digest, and unpack into `DATA_DIR/runtime/` scoped via `LD_LIBRARY_PATH` to that child process alone.
 5. **Child-process secret scrubbing (`src/bedrock/childEnv.ts`)**: Strips `PANEL_TOKEN`, `GEMINI_API_KEY`, `NVIDIA_NIM_API_KEY`, `LOCALTONET_*`, `PLAYIT_SECRET_KEY`, and other panel secrets before spawning `bedrock_server` or tunnel binaries.

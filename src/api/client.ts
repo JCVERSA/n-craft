@@ -26,6 +26,8 @@ export interface ApiRequestOptions<T> extends RequestInit {
   timeoutMs?: number | null;
   /** Validate or transform a successful JSON response. */
   parse?: (value: unknown) => T;
+  /** Require a final response rather than accepting another 2xx such as 202. */
+  expectedStatus?: number;
   /** Login failures must not be mistaken for an expired existing session. */
   suppressUnauthorized?: boolean;
 }
@@ -103,7 +105,7 @@ function errorMessage(status: number, payload: unknown): string {
 }
 
 export async function apiRequest<T>(path: string, options: ApiRequestOptions<T> = {}): Promise<T> {
-  const { timeoutMs, parse, suppressUnauthorized, signal, ...requestOptions } = options;
+  const { timeoutMs, parse, expectedStatus, suppressUnauthorized, signal, ...requestOptions } = options;
   const url = apiPath(path);
   const headers = new Headers(requestOptions.headers);
   if (typeof requestOptions.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
@@ -170,6 +172,9 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions<T> 
         }
       }
       throw new ApiError(errorMessage(response.status, payload), response.status);
+    }
+    if (expectedStatus !== undefined && response.status !== expectedStatus) {
+      throw new ApiError('Le panneau n’a pas confirmé la fin de l’opération ; vérifie son état.', response.status, 'invalid-response');
     }
     if (payload === undefined && response.status !== 204 && response.status !== 205) {
       throw new ApiError('Réponse vide du panneau.', response.status, 'invalid-response');

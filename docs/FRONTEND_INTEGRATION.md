@@ -8,13 +8,13 @@
 - Original frontend source: [`JCVERSA/ncrafto` at `444e0c63d6da680c2118d3981a0a01fd1b2b4dda`](https://github.com/JCVERSA/ncrafto/tree/444e0c63d6da680c2118d3981a0a01fd1b2b4dda), the tip of its `main` branch at inspection. This is the same pin used in the preceding audit. The original repository was not modified.
 - GitHub reported the integration branch as the repository default and unprotected at inspection. The checked-in workflow runs CI, not a deployment; external integrations were not inspected or modified.
 
-The reference is a client-side prototype. Its `src/data/mockPanelData.ts`, `src/state/panelSimulationCore.ts`, `src/state/usePanelSimulation.ts` and `src/views/DemoLoginView.tsx` are **not** real server integration or authentication. The older, separately served demo in this repository was derived from reference commit `43ab94e7663f4047a2493779cb128c0f86a205c9`, not the newer pin above. The reference has no repository-level license file at the pinned commit; preserve existing component/asset notices and verify redistribution rights before distribution.
+The reference is a client-side prototype. Its `src/data/mockPanelData.ts`, `src/state/panelSimulationCore.ts`, `src/state/usePanelSimulation.ts` and `src/views/DemoLoginView.tsx` are **not** real server integration or authentication. The older, separately served demo in this repository was derived from reference commit `43ab94e7663f4047a2493779cb128c0f86a205c9`, not the newer pin above. The reference has no repository-level license file at the pinned commit. The repository owner confirmed authorization to reuse the referenced UI source and assets for this integration; retain the Uiverse notices and other applicable third-party asset credits and terms.
 
 ## Existing application boundary
 
 `index.html` loads `src/main.tsx` → `src/App.tsx` → the existing authenticated `LivePanelView`. Its section navigation currently uses URL hashes. Express in `server.ts` remains the application server: it mounts the existing authentication and server API routers, embeds Vite in development, and serves `dist/` with an `index.html` fallback in production. The existing console bridge upgrades `/api/server/console` on the same server. `demo.html` and `src/demo/` are a separate, explicitly simulated, same-origin build entry pending removal in Step 3F; their CSP blocks connections and forms, but is not a malicious-script sandbox.
 
-Step 3A did not integrate the approved interface; Step 3B hardened the existing API/session boundary. Phase 3C adapts the pinned shell and overview to the same authenticated application, without importing the reference simulator. See [the 3C feature-parity checklist](PHASE_3C_FEATURE_PARITY.md). Browser-local Pixel Studio projects and exports are preserved.
+Step 3A did not integrate the approved interface; Step 3B hardened the existing API/session boundary. Phase 3C adapted the pinned shell and overview to the same authenticated application without importing the reference simulator. Phase 3D adds bounded operational controls and validation-only world preflight. See [the historical 3C checklist](PHASE_3C_FEATURE_PARITY.md) and [the 3D limits and remaining gates](PHASE_3D_OPERATIONS.md). Browser-local Pixel Studio projects and exports are preserved.
 
 ## Integration shape
 
@@ -44,18 +44,20 @@ Diagnostic schema 2 omits logs and free-form error strings by selecting fields r
 
 ### Verification
 
-`npm run lint`, `npm test` and `npm run build` exercise the standard local checks. For optional real-browser regression coverage, install `playwright-core` separately and provide an existing Chromium executable. This test is not part of the default CI suite; it uses a temporary project/data directory, random test credentials, a non-executable Bedrock fixture and a missing tunnel binary. It does not start a real Bedrock server or modify the checkout's `.env`:
+`npm run lint`, `npm test` and `npm run build` exercise the standard local checks. For optional real-browser regression coverage, install `playwright-core` separately and provide an existing Chromium executable. These tests are not part of default CI. Both use temporary project/data directories, random test credentials and a missing tunnel binary; the session suite uses a non-executable fixture, while the operations suite needs `cc` to compile a small synthetic ELF process. Neither starts real Bedrock or modifies the checkout's `.env`:
 
 ```sh
 npm install --prefix /tmp/ncraft-browser --no-save --package-lock=false --ignore-scripts playwright-core@1.66.0
 NCRAFT_PLAYWRIGHT_MODULE=/tmp/ncraft-browser/node_modules/playwright-core/index.mjs \
 NCRAFT_BROWSER_EXECUTABLE=/path/to/chromium node tests/browserSession.smoke.mjs
+NCRAFT_PLAYWRIGHT_MODULE=/tmp/ncraft-browser/node_modules/playwright-core/index.mjs \
+NCRAFT_BROWSER_EXECUTABLE=/path/to/chromium node tests/browserOperations.smoke.mjs
 ```
 
-If Chromium needs additional shared libraries, set `NCRAFT_BROWSER_LIB_PATH` for that test. Its temporary HTTP panel listens on a random port; run it only in a trusted local/test environment. The smoke test covers live overview data and failure recovery, responsive/hash navigation, account creation, operator settings submission with preserved XUIDs, cancelled and out-of-order refreshes, delayed audit and role-change responses, keyboard focus and dialogs, and live revocation. It does not establish production proxy, real Bedrock, or public-network behavior.
+If Chromium needs additional shared libraries, set `NCRAFT_BROWSER_LIB_PATH` for each test. Their temporary HTTP panels listen on random ports; run only in a trusted local/test environment. The session suite covers live overview data and failure recovery, responsive/hash navigation, account creation, operator settings with preserved XUIDs, out-of-order refreshes, delayed audit and role changes, focus/dialogs and revocation. The operations suite covers restart, preflight, console/roster, drafts, session changes and panel shutdown against its synthetic process. Neither establishes production proxy, real Bedrock, VPS or public-network behavior.
 
 ## Owner decisions and release gates
 
 - New servers use `online-mode=false`; existing configurations retain their current value. Disabled Xbox authentication permits impersonation. Phase 3C does not rewrite any installation.
 - Audit/diagnostic retention, a separate Bedrock test environment, and downloaded Bedrock artifact verification policy remain undecided. Preserve existing safe behavior, avoid destructive retention changes, and do not claim live Bedrock or production verification. Do not weaken archive validation or execute unverified binaries in production.
-- Checkpoints test affected features, inspect the diff, commit, push only the designated integration branch and verify the exact remote commit. Phase 3C is authorized; later phases require separate authorization. No VPS deployment is implied.
+- Checkpoints test affected features, inspect the diff, commit, push only the designated integration branch and verify the exact remote commit. The owner authorized Phase 3D; later phases need separate authorization. The intended VPS is manually managed: a Git checkpoint or passing CI is not an instruction to deploy, and no VPS deployment is implied.

@@ -9,6 +9,7 @@ import { writeAdvancedBedrockSettings } from './advancedSettings.ts';
 import { getMaxArchiveBytes } from './limits.ts';
 import { mergeBedrockRelease } from './installRelease.ts';
 import { BedrockRuntimeDependencies, type BedrockRuntimeSupport } from './runtimeDependencies.ts';
+import { assertConfiguredWorldTree, assertCurrentWorldConfiguration } from './currentWorldPreflight.ts';
 import { SystemInspector } from '../preflight.ts';
 import { StateStore } from '../state.ts';
 import type { DeployConfiguration, PipelineStep, VersionEntry } from '../types/backend.ts';
@@ -32,6 +33,13 @@ export class ServerRunningError extends Error {
   constructor() {
     super('Arrête Bedrock avant de modifier sa configuration. Le tunnel restera actif.');
     this.name = 'ServerRunningError';
+  }
+}
+
+export class ServerNotReadyError extends Error {
+  constructor() {
+    super('Bedrock doit être en ligne et prêt avant de pouvoir être redémarré.');
+    this.name = 'ServerNotReadyError';
   }
 }
 
@@ -113,6 +121,10 @@ export class DeployPipeline {
     return this.active;
   }
 
+  get isShuttingDown(): boolean {
+    return this.shuttingDown;
+  }
+
   get serverDirectoryPath(): string {
     return this.serverDirectory;
   }
@@ -152,11 +164,13 @@ export class DeployPipeline {
     );
   }
 
-  /** Atomic stop/start operation used by the scheduled restart countdown. */
+  /** One reserved stop/start operation, shared by manual and scheduled restarts. */
   restartExisting(): Promise<void> {
     if (this.active || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
-    if (!this.bedrockConsole.isReady) throw new Error('Le redémarrage planifié a été annulé : Bedrock n’est plus en ligne.');
-    if (!this.state.getSnapshot().activeConfig) throw new ServerNotInstalledError();
+    const snapshot = this.state.getSnapshot();
+    if (!this.bedrockConsole.isReady || this.bedrockConsole.pid === null
+      || snapshot.server.status !== 'running' || snapshot.server.pid !== this.bedrockConsole.pid) throw new ServerNotReadyError();
+    if (!snapshot.activeConfig) throw new ServerNotInstalledError();
 
     this.active = true;
     const controller = new AbortController();
@@ -166,10 +180,15 @@ export class DeployPipeline {
     return runPromise.finally(() => this.finishRun(runPromise));
   }
 
-  async stop(): Promise<void> {
+  async stop(prepare?: () => Promise<void>): Promise<void> {
     if (this.active || this.shuttingDown || this.worldManager?.isBusy) throw new DeployInProgressError();
     this.active = true;
-    const runPromise = this.performStop();
+    // Reserve the lifecycle before changing recovery intent. A conflicting stop
+    // must not disable crash recovery for a restart already in progress.
+    const runPromise = (async () => {
+      await prepare?.();
+      await this.performStop();
+    })();
     this.activeRun = runPromise;
     try {
       await runPromise;
@@ -276,10 +295,15 @@ export class DeployPipeline {
     }
   }
 
+  /** Block new lifecycle work and signal cancellation without stopping an in-flight snapshot. */
+  beginShutdown(): void {
+    this.shuttingDown = true;
+    this.activeController?.abort(new Error('Arrêt du panneau : opération Bedrock annulée.'));
+  }
+
   async shutdown(): Promise<void> {
     if (this.shutdownPromise) return this.shutdownPromise;
-    this.shuttingDown = true;
-    this.activeController?.abort(new Error('Arrêt du panel : déploiement annulé.'));
+    this.beginShutdown();
     const activeRun = this.activeRun;
 
     this.shutdownPromise = (async () => {
@@ -559,10 +583,24 @@ export class DeployPipeline {
       throwIfAborted(signal);
       await this.setStep('preflight');
       const binaryPath = await this.prepareExistingBinary(signal);
+      const preflightConfig = this.state.getSnapshot().activeConfig;
+      if (!preflightConfig) throw new ServerNotInstalledError();
+      await assertCurrentWorldConfiguration(this.serverDirectory, preflightConfig.levelName);
+      await assertConfiguredWorldTree(this.serverDirectory, preflightConfig.levelName);
       throwIfAborted(signal);
+      // The process may have exited during preflight. Never turn a restart into
+      // an unrequested start after that race.
+      const originalSnapshot = this.state.getSnapshot();
+      const originalServer = originalSnapshot.server;
+      if (!originalSnapshot.activeConfig || originalSnapshot.activeConfig.levelName !== preflightConfig.levelName) {
+        throw new Error('La configuration du monde a changé pendant la vérification ; redémarrage annulé.');
+      }
+      if (!this.bedrockConsole.isReady || this.bedrockConsole.pid === null
+        || originalServer.status !== 'running' || originalServer.pid !== this.bedrockConsole.pid) throw new ServerNotReadyError();
       await this.setStep('stopping');
       await this.state.updateServer({ status: 'stopping', error: null });
-      await this.bedrockConsole.stop(this.stopTimeoutMs);
+      await this.bedrockConsole.stopForRestart(this.stopTimeoutMs, signal);
+      if (this.bedrockConsole.isRunning) throw new Error('L’arrêt de Bedrock n’a pas été confirmé ; redémarrage annulé.');
       await this.state.updateServer({
         status: 'stopped',
         pid: null,
@@ -575,22 +613,29 @@ export class DeployPipeline {
       });
       throwIfAborted(signal);
       await this.runExistingStart(signal, undefined, binaryPath);
-    } catch (error) {
-      const message = (error as Error).message || 'Échec du redémarrage planifié de Bedrock.';
-      const failedStep = this.state.getSnapshot().pipeline.step;
-      await this.state.updatePipeline({ status: 'failed', step: failedStep === 'failed' ? 'stopping' : failedStep, error: message }).catch(() => undefined);
-      if (!this.bedrockConsole.isRunning) {
-        await this.state.updateServer({
-          status: 'failed',
-          pid: null,
-          startedAt: null,
-          playersOnline: 0,
-          cpuPercent: null,
-          memoryBytes: null,
-          metricsUpdatedAt: null,
-          error: message,
-        }).catch(() => undefined);
+      const server = this.state.getSnapshot().server;
+      if (!this.bedrockConsole.isReady || this.bedrockConsole.pid === null || server.status !== 'running' || server.pid !== this.bedrockConsole.pid) {
+        throw new Error('Bedrock n’a pas confirmé son redémarrage ou a quitté pendant la finalisation.');
       }
+    } catch (error) {
+      const message = (error as Error).message || 'Échec du redémarrage Bedrock.';
+      const snapshot = this.state.getSnapshot();
+      const failedStep = snapshot.pipeline.step;
+      await this.state.updatePipeline({ status: 'failed', step: failedStep === 'failed' ? 'stopping' : failedStep, error: message }).catch(() => undefined);
+      const running = this.bedrockConsole.isRunning;
+      const ready = this.bedrockConsole.isReady;
+      await this.state.updateServer({
+        // A preflight failure can leave the original server online; report that
+        // honestly instead of claiming it stopped or restarted.
+        status: ready ? 'running' : 'failed',
+        pid: running ? this.bedrockConsole.pid : null,
+        startedAt: running ? snapshot.server.startedAt : null,
+        playersOnline: running ? this.bedrockConsole.onlinePlayersCount : 0,
+        cpuPercent: running ? snapshot.server.cpuPercent : null,
+        memoryBytes: running ? snapshot.server.memoryBytes : null,
+        metricsUpdatedAt: running ? snapshot.server.metricsUpdatedAt : null,
+        error: message,
+      }).catch(() => undefined);
       throw error;
     }
   }
@@ -628,6 +673,13 @@ export class DeployPipeline {
         binaryPath = await this.prepareExistingBinary(signal);
       }
 
+      // Recheck after stopping for restart as well: an external writer may have
+      // changed the selection during graceful shutdown. This still cannot lock
+      // against uncooperative writers racing the eventual spawn.
+      if (preparedBinaryPath && !requestedConfiguration) {
+        await assertCurrentWorldConfiguration(this.serverDirectory, configuration.levelName);
+        await assertConfiguredWorldTree(this.serverDirectory, configuration.levelName);
+      }
       if (requestedConfiguration) {
         await this.setStep('writing_config');
         throwIfAborted(signal);
@@ -674,11 +726,12 @@ export class DeployPipeline {
         });
       }
       await this.state.updatePipeline({ status: 'idle', step: 'running', error: null });
+      if (!this.bedrockConsole.isReady) throw new Error('bedrock_server a quitté pendant la finalisation du démarrage.');
     } catch (error) {
       const message = (error as Error).message || 'Erreur inconnue pendant le démarrage de Bedrock.';
-      if (signal.aborted && this.bedrockConsole.isRunning) {
+      if (this.bedrockConsole.isRunning && (signal.aborted || (attemptedStart && !this.bedrockConsole.isReady))) {
         await this.bedrockConsole.stop(this.stopTimeoutMs).catch((stopError) => {
-          console.error(`[start] Bedrock shutdown after cancellation failed: ${(stopError as Error).message}`);
+          console.error(`[start] Bedrock shutdown after failed startup failed: ${(stopError as Error).message}`);
         });
       }
       await this.state.updatePipeline({
@@ -697,7 +750,9 @@ export class DeployPipeline {
         metricsUpdatedAt: stillRunning ? this.state.getSnapshot().server.metricsUpdatedAt : null,
         error: message,
       }).catch(() => undefined);
-      console.error(`[start] ${message}`);
+      // Manual and scheduled restarts must receive the actual startup failure.
+      // The detached startExisting caller already handles rejected promises.
+      throw error;
     }
   }
 

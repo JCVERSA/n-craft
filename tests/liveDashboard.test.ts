@@ -67,9 +67,9 @@ test('telemetry accepts only fresh, valid Bedrock process samples', () => {
 
 test('identity shows real values or neutral unavailable states; viewer controls remain disabled', () => {
   const base = {
-    world: undefined, pipelineBusy: false, startDisabled: true, stopDisabled: true, busyAction: null,
+    world: undefined, pipelineBusy: false, startDisabled: true, stopDisabled: true, restartDisabled: true, busyAction: null,
     scheduler: undefined, providerName: 'Portwarp', address: null, canOperate: false,
-    onStart: noop, onStop: noop, onSwitchPanel: noop, onCopy: noop,
+    onStart: noop, onStop: noop, onRestart: noop, onSwitchPanel: noop, onCopy: noop,
   };
   const missing = renderToStaticMarkup(h(ServerIdentityDeck, { ...base, server: undefined, config: undefined }));
   assert.match(missing, /data-tone="idle"/);

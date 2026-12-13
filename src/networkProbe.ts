@@ -159,15 +159,15 @@ export class BedrockNetworkMonitor {
       return {
         status: 'reachable', source, target, latencyMs: result.latencyMs, serverName: result.serverName, checkedAt,
         message: source === 'local'
-          ? 'Réponse RakNet reçue sur loopback dans le conteneur.'
-          : 'Réponse RakNet reçue via l’adresse publique du tunnel depuis le conteneur. Ce test n’est pas une sonde indépendante depuis un autre réseau.',
+          ? 'Réponse RakNet reçue sur loopback depuis le serveur du panneau.'
+          : 'Réponse RakNet reçue via l’adresse publique du tunnel depuis le serveur du panneau. Ce test n’est pas une sonde indépendante depuis un autre réseau.',
       };
     } catch {
       return {
         status: 'unreachable', source, target, latencyMs: null, serverName: null, checkedAt,
         message: source === 'local'
           ? 'Aucune réponse UDP/RakNet sur 127.0.0.1:19132 ; vérifie le serveur et le port UDP.'
-          : 'Aucune réponse via l’adresse publique du tunnel depuis le conteneur. Le résultat peut dépendre du NAT loopback et ne prouve pas la joignabilité depuis tous les réseaux externes.',
+          : 'Aucune réponse via l’adresse publique du tunnel depuis le serveur du panneau. Le résultat peut dépendre du NAT loopback et ne prouve pas la joignabilité depuis tous les réseaux externes.',
       };
     }
   }

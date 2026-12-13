@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Activity, AlertTriangle, CheckCircle2, Clock3, Download, HardDrive, Loader2, RefreshCw,
   RotateCcw, Save, Shield, ShieldCheck, Trash2, UserPlus, Users, Wifi, XCircle,
@@ -63,6 +63,9 @@ export function OperationsView({
   const [rosterLoad, setRosterLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [adminXuids, setAdminXuids] = useState<string[]>([]);
   const [adminDraft, setAdminDraft] = useState('');
+  const adminDraftDirtyRef = useRef(false);
+  const adminDraftRevisionRef = useRef(0);
+  const adminDraftWorldRef = useRef<string | null>(null);
   const [users, setUsers] = useState<PanelUserSummary[]>([]);
   const [usersLoad, setUsersLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
@@ -81,6 +84,10 @@ export function OperationsView({
   const [tunnelProbe, setTunnelProbe] = useState<NetworkProbeResult | null>(null);
   const [probeBusy, setProbeBusy] = useState<'local' | 'tunnel' | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const probeBusyRef = useRef(false);
+  const rosterRequestRef = useRef(0);
+  const rosterObservationRef = useRef<string | null>(null);
 
   const readyWorlds = useMemo(() => worlds.filter((world) => world.status === 'ready'), [worlds]);
   const selectedWorld = worlds.find((world) => world.id === selectedWorldId) ?? readyWorlds[0];
@@ -89,6 +96,7 @@ export function OperationsView({
   const serverStopped = Boolean(currentServer && (currentServer.status === 'stopped'
     || (currentServer.status === 'failed' && currentServer.pid === null)));
   const pipelineBusy = state?.pipeline.status === 'running';
+  const adminConfigurationKey = JSON.stringify(state?.activeConfig?.adminXuids ?? []);
 
   useEffect(() => {
     if (!selectedWorldId || !worlds.some((world) => world.id === selectedWorldId)) {
@@ -110,20 +118,38 @@ export function OperationsView({
     setStorageLimitGb(Number((snapshots.settings.maxStorageBytes / 1024 ** 3).toFixed(2)));
   }, [snapshots?.settings.enabled, snapshots?.settings.intervalHours, snapshots?.settings.retentionPerWorld, snapshots?.settings.maxStorageBytes]);
   useEffect(() => {
-    const current = state?.activeConfig?.adminXuids ?? [];
-    setAdminXuids([...current]);
-    setAdminDraft(current.join('\n'));
-  }, [state?.activeConfig?.version, state?.activeConfig?.levelName, state?.activeConfig?.adminXuids]);
+    const config = state?.activeConfig;
+    // A transient status failure is not a request to discard unsaved edits.
+    if (!config) return;
+    const worldKey = JSON.stringify([config.version, config.levelName]);
+    if (adminDraftWorldRef.current !== worldKey) {
+      adminDraftWorldRef.current = worldKey;
+      adminDraftDirtyRef.current = false;
+      adminDraftRevisionRef.current += 1;
+      // A roster read started for the old world cannot replace this draft.
+      rosterRequestRef.current += 1;
+    }
+    setAdminXuids([...config.adminXuids]);
+    if (!adminDraftDirtyRef.current) setAdminDraft(config.adminXuids.join('\n'));
+  }, [state?.activeConfig?.version, state?.activeConfig?.levelName, adminConfigurationKey]);
 
-  const refreshRoster = useCallback(async () => {
+  const refreshRoster = useCallback(async (updateDraft = true) => {
+    const requestId = ++rosterRequestRef.current;
+    const isCurrentSession = captureSessionGuard();
     try {
       const result = await request('/api/server/players', { parse: parsePlayerList });
+      if (!isCurrentSession() || requestId !== rosterRequestRef.current) return;
       setPlayers(result.players);
       setAdminXuids(result.admins);
-      setAdminDraft(result.admins.join('\n'));
+      // Neither a delayed initial load nor an automatic presence refresh may
+      // overwrite edits already entered by an administrator.
+      if (updateDraft && !adminDraftDirtyRef.current) setAdminDraft(result.admins.join('\n'));
       setRosterLoad('ready');
     } catch (error) {
-      if (!isInterruptedRequest(error)) { setPlayers([]); setAdminXuids([]); setAdminDraft(''); setRosterLoad('error'); }
+      if (isCurrentSession() && requestId === rosterRequestRef.current && !isInterruptedRequest(error)) {
+        setPlayers([]); setAdminXuids([]); setRosterLoad('error');
+        if (updateDraft && !adminDraftDirtyRef.current) setAdminDraft('');
+      }
       throw error;
     }
   }, []);
@@ -153,14 +179,30 @@ export function OperationsView({
     return () => { alive = false; };
   }, [canAdmin, isOwner, onNotify, refreshAudit, refreshRoster, refreshUsers]);
 
+  // Refresh observed presence only when the reported count/lifecycle changes,
+  // rather than starting another polling loop. The manual refresh remains for
+  // events missed between samples or logs that the parser does not recognize.
+  useEffect(() => {
+    const key = `${currentServer?.status ?? 'unknown'}:${currentServer?.playersOnline ?? 'unknown'}`;
+    if (rosterObservationRef.current === null) { rosterObservationRef.current = key; return; }
+    if (rosterObservationRef.current === key) return;
+    rosterObservationRef.current = key;
+    const timer = window.setTimeout(() => { void refreshRoster(false).catch(() => undefined); }, 400);
+    return () => window.clearTimeout(timer);
+  }, [currentServer?.status, currentServer?.playersOnline, refreshRoster]);
+
   const run = async (key: string, action: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(key);
     try { await action(); }
     catch (error) { if (!isInterruptedRequest(error)) onNotify('error', 'Opération impossible', (error as Error).message || 'Réessaie dans un instant.'); }
-    finally { setBusy(null); }
+    finally { busyRef.current = false; setBusy(null); }
   };
 
   const runProbe = async (source: 'local' | 'tunnel') => {
+    if (probeBusyRef.current) return;
+    probeBusyRef.current = true;
     setProbeBusy(source);
     if (source === 'local') setLocalProbe(null); else setTunnelProbe(null);
     try {
@@ -169,18 +211,36 @@ export function OperationsView({
       else setTunnelProbe(result);
     } catch (error) {
       if (!isInterruptedRequest(error)) onNotify('error', 'Test UDP impossible', (error as Error).message || 'Réessaie.');
-    } finally { setProbeBusy(null); }
+    } finally { probeBusyRef.current = false; setProbeBusy(null); }
   };
 
   const saveAdmins = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = adminDraft.split(/[\n,;]/).map((value) => value.trim()).filter(Boolean);
+    const draftRevision = adminDraftRevisionRef.current;
+    const draftWorld = adminDraftWorldRef.current;
+    const isCurrentSession = captureSessionGuard();
     await run('admins', async () => {
       const result = await request<{ admins: string[] }>('/api/server/access/admins', {
         method: 'PUT', body: JSON.stringify({ adminXuids: values }),
+        parse: (value) => {
+          const admins = (value as { admins?: unknown } | null)?.admins;
+          if (!Array.isArray(admins) || admins.length < 1 || admins.length > 3
+            || admins.some((item) => typeof item !== 'string' || !/^\d{1,20}$/.test(item))
+            || new Set(admins).size !== admins.length) throw new Error('Invalid administrators.');
+          return { admins: admins as string[] };
+        },
       });
+      if (!isCurrentSession() || draftWorld !== adminDraftWorldRef.current) return;
+      // A pre-save roster read cannot overwrite a confirmed newer write.
+      rosterRequestRef.current += 1;
       setAdminXuids(result.admins);
+      if (draftRevision === adminDraftRevisionRef.current) {
+        adminDraftDirtyRef.current = false;
+        setAdminDraft(result.admins.join('\n'));
+      }
       await refreshStatus();
+      if (!isCurrentSession() || draftWorld !== adminDraftWorldRef.current) return;
       onNotify('success', 'Administrateurs Bedrock enregistrés', 'permissions.json sera pris en compte au prochain démarrage du serveur.');
       await refreshAudit().catch(() => undefined);
     });
@@ -321,7 +381,7 @@ export function OperationsView({
   };
 
   const refreshAll = () => run('refresh', async () => {
-    await Promise.all([refreshStatus(), refreshRoster(), canAdmin ? refreshAudit() : Promise.resolve(), isOwner ? refreshUsers() : Promise.resolve()]);
+    await Promise.all([refreshStatus(), refreshRoster(false), canAdmin ? refreshAudit() : Promise.resolve(), isOwner ? refreshUsers() : Promise.resolve()]);
   });
 
   return (
@@ -342,7 +402,7 @@ export function OperationsView({
         <NetherCard title="Snapshots des mondes" eyebrow="SAUVEGARDE ET RESTAURATION" icon={HardDrive} accent="moss" className="operations-card operations-card--wide" action={<span className="world-manager-count">{snapshots ? `${snapshots.snapshots.length} archive${snapshots.snapshots.length === 1 ? '' : 's'}` : 'Indisponible'}</span>}>
           <div className="operations-note">
             <ShieldCheck size={16} />
-            <span>En ligne : Nebula envoie <code>save hold</code>, répète <code>save query</code> et tente toujours <code>save resume</code>. Les snapshots sont des archives .mcworld restaurables.</span>
+            <span>En ligne : seul le monde de la configuration active peut être sauvegardé ; arrête Bedrock pour les autres. Nebula envoie <code>save hold</code>, répète <code>save query</code> et tente <code>save resume</code>. Les archives .mcworld restent soumises à rétention : conserve des sauvegardes indépendantes et vérifie leur restauration.</span>
           </div>
           {snapshots?.diskWarning && <div className="nether-callout nether-callout--warning"><AlertTriangle size={17} /><span>Espace disque ou plafond de snapshots presque atteint. Vérifie le stockage avant de lancer une sauvegarde.</span></div>}
           {snapshots?.settings.lastError && <div role="status" className="operations-error">Dernier snapshot automatique : {snapshots.settings.lastError}</div>}
@@ -404,12 +464,12 @@ export function OperationsView({
           <p className="operations-muted">Mesure une réponse RakNet Bedrock (pas un ping ICMP ni une simple ouverture TCP).</p>
           <div className="operations-probe-grid">
             <div className="operations-probe-card">
-              <div><strong>Loopback local</strong><span>127.0.0.1:19132 · depuis le conteneur</span></div>
+              <div><strong>Loopback local</strong><span>127.0.0.1:19132 · depuis le serveur du panneau</span></div>
               <button className="nether-btn nether-btn--quiet nether-btn--tiny" type="button" onClick={() => void runProbe('local')} disabled={probeBusy !== null}>{probeBusy === 'local' ? <Loader2 className="spin-soft" size={15} /> : <Wifi size={15} />} Tester</button>
               {localProbe && <ProbeSummary result={localProbe} />}
             </div>
             <div className="operations-probe-card">
-              <div><strong>Adresse publique du tunnel</strong><span>Probe sortante depuis le conteneur; le NAT loopback peut fausser le résultat.</span></div>
+              <div><strong>Adresse publique du tunnel</strong><span>Probe sortante depuis le serveur du panneau; le NAT loopback peut fausser le résultat.</span></div>
               <button className="nether-btn nether-btn--quiet nether-btn--tiny" type="button" onClick={() => void runProbe('tunnel')} disabled={probeBusy !== null}>{probeBusy === 'tunnel' ? <Loader2 className="spin-soft" size={15} /> : <Wifi size={15} />} Tester</button>
               {tunnelProbe && <ProbeSummary result={tunnelProbe} />}
             </div>
@@ -424,7 +484,7 @@ export function OperationsView({
           {canAdmin && recovery ? (
             <form className="operations-settings-form" onSubmit={(event) => void saveRecoverySettings(event)}>
               <label className="operations-check"><input type="checkbox" checked={recoveryDraft.restartAfterCrash} onChange={(event) => setRecoveryDraft((current) => ({ ...current, restartAfterCrash: event.target.checked }))} />Redémarrer après un crash inattendu</label>
-              <label className="operations-check"><input type="checkbox" checked={recoveryDraft.startAfterPanelRestart} onChange={(event) => setRecoveryDraft((current) => ({ ...current, startAfterPanelRestart: event.target.checked }))} />Redémarrer si le panneau / conteneur redémarre</label>
+              <label className="operations-check"><input type="checkbox" checked={recoveryDraft.startAfterPanelRestart} onChange={(event) => setRecoveryDraft((current) => ({ ...current, startAfterPanelRestart: event.target.checked }))} />Redémarrer si le panneau redémarre</label>
               <div className="operations-form-grid">
                 <label className="nether-field"><span>Nombre maximal d’essais</span><input className="nether-input" type="number" min={1} max={10} value={recoveryDraft.maxAttempts} onChange={(event) => setRecoveryDraft((current) => ({ ...current, maxAttempts: Number(event.target.value) }))} /></label>
                 <label className="nether-field"><span>Délai initial (secondes)</span><input className="nether-input" type="number" min={1} max={3600} value={recoveryDraft.delaySeconds} onChange={(event) => setRecoveryDraft((current) => ({ ...current, delaySeconds: Number(event.target.value) }))} /></label>
@@ -455,20 +515,20 @@ export function OperationsView({
         </NetherCard>
 
         <NetherCard title="Joueurs et administrateurs Bedrock" eyebrow="ROSTER OBSERVÉ · permissions.json" icon={Users} accent="portal">
-          <p className="operations-muted">Le roster est reconstruit à partir des connexions vues dans la console et peut être incomplet. Le ping individuel est indisponible. Les administrateurs sont enregistrés par XUID; un changement nécessite un redémarrage Bedrock.</p>
+          <p className="operations-muted">Le roster est reconstruit à partir des événements reconnus dans la console et peut être incomplet. Il est actualisé à l’ouverture, lors des changements du nombre observé et manuellement ; le ping individuel est indisponible. Les administrateurs sont enregistrés par XUID; un changement nécessite un redémarrage Bedrock.</p>
           <div className="operations-player-list">
             {rosterLoad !== 'ready' ? <p className="operations-muted" role="status">{rosterLoad === 'loading' ? 'Chargement du roster…' : 'Roster des joueurs indisponible.'}</p> : players.length === 0 ? <div className="operations-clear-state"><Users size={16} />Aucun joueur observé pour l’instant.</div> : players.slice(0, 30).map((player) => (
               <div className="operations-player-row" key={player.id}>
                 <span className={`operations-player-dot ${player.online ? 'is-online' : ''}`} aria-hidden="true" />
                 <div><strong>{player.name}</strong><span>{canAdmin ? player.xuid ? `XUID ${player.xuid}` : 'XUID non fourni par le journal' : 'XUID réservé aux administrateurs'}</span></div>
-                <small>{player.online ? 'En ligne' : `Vu ${humanDate(player.lastSeenAt)}`}</small>
+                <small>{player.online ? 'Observé en ligne' : `Dernier événement ${humanDate(player.lastSeenAt)}`}</small>
                 {canAdmin && player.xuid && adminXuids.includes(player.xuid) && <span className="operations-role-badge">ADMIN BDS</span>}
               </div>
             ))}
           </div>
           {canAdmin && rosterLoad === 'ready' && (
             <form className="operations-settings-form" onSubmit={(event) => void saveAdmins(event)}>
-              <label className="nether-field" htmlFor="bedrock-admin-xuids"><span>XUID administrateur (1 à 3 valeurs, une par ligne)</span><textarea id="bedrock-admin-xuids" className="nether-input operations-textarea" rows={3} maxLength={70} value={adminDraft} onChange={(event) => setAdminDraft(event.target.value)} aria-describedby="bedrock-admin-help" /></label>
+              <label className="nether-field" htmlFor="bedrock-admin-xuids"><span>XUID administrateur (1 à 3 valeurs, une par ligne)</span><textarea id="bedrock-admin-xuids" className="nether-input operations-textarea" rows={3} maxLength={70} value={adminDraft} onChange={(event) => { adminDraftDirtyRef.current = true; adminDraftRevisionRef.current += 1; setAdminDraft(event.target.value); }} aria-describedby="bedrock-admin-help" /></label>
               <small id="bedrock-admin-help" className="operations-muted">Les gamertags ne sont pas convertis ou recherchés. Le convertisseur XUID local est dans Déploiement.</small>
               <button type="submit" className="nether-btn nether-btn--quiet" disabled={busy !== null || serverStopped === false}><Save size={15} /> Enregistrer permissions.json</button>
               {!serverStopped && <small className="operations-muted">Arrête Bedrock avant de modifier les permissions.</small>}

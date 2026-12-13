@@ -24,6 +24,21 @@ const MAX_RECENT_LINES = 500;
 const MAX_LOG_FILE_BYTES = 10 * 1024 * 1024;
 const COMMAND_MAX_LENGTH = 1000;
 
+/** The process did not emit Bedrock's completed-startup message in time. */
+export class BedrockStartTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`bedrock_server n’a pas confirmé son démarrage après ${Math.round(timeoutMs / 1000)} secondes.`);
+    this.name = 'BedrockStartTimeoutError';
+  }
+}
+
+export class BedrockStopTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`bedrock_server n’a pas confirmé son arrêt après ${Math.round(timeoutMs / 1000)} secondes ; aucun nouveau processus n’a été démarré.`);
+    this.name = 'BedrockStopTimeoutError';
+  }
+}
+
 interface ProcessExit {
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -170,13 +185,21 @@ export class BedrockConsole extends EventEmitter {
 
     const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
     const pendingLines: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' };
+    const truncatedLines: Record<'stdout' | 'stderr', boolean> = { stdout: false, stderr: false };
     let rollingOutput = '';
+
+    // A child can close stdin between our writable check and a write. Node
+    // reports that asynchronously (for example as EPIPE), so a try/catch
+    // around write() alone would leave an unhandled stream error in the panel.
+    child.stdin?.on('error', () => {
+      this.appendLine('PROCESS', 'L’entrée console Bedrock est fermée ou inaccessible ; aucune commande n’est confirmée.', 'warn');
+    });
     let eulaAnswered = false;
     let settled = false;
 
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
-        fail(new Error(`bedrock_server n’a pas confirmé son démarrage après ${Math.round(options.timeoutMs / 1000)} secondes.`));
+        fail(new BedrockStartTimeoutError(options.timeoutMs));
       }, options.timeoutMs);
 
       const onAbort = () => {
@@ -226,14 +249,19 @@ export class BedrockConsole extends EventEmitter {
         const buffer = pendingLines[stream];
         const parts = buffer.split(/\r?\n/);
         pendingLines[stream] = parts.pop() ?? '';
-        for (const line of parts) this.consumeLine(line, stream);
-
-        if (pendingLines[stream].length > 16_384) {
-          this.consumeLine(pendingLines[stream].slice(0, 16_384), stream);
-          pendingLines[stream] = pendingLines[stream].slice(16_384);
+        for (const line of parts) {
+          this.consumeLine(line, stream);
+          // A complete, untruncated line is required. A suffix of an
+          // oversized warning or a partial write is not evidence of startup.
+          if (!truncatedLines[stream] && this.isReadyMessage(line)) succeed();
+          truncatedLines[stream] = false;
         }
 
-        if (this.isReadyMessage(rollingOutput)) succeed();
+        while (pendingLines[stream].length > 16_384) {
+          this.consumeLine(pendingLines[stream].slice(0, 16_384), stream);
+          pendingLines[stream] = pendingLines[stream].slice(16_384);
+          truncatedLines[stream] = true;
+        }
       };
 
       child.stdout?.on('data', (chunk: Buffer) => consumeText('stdout', chunk));
@@ -338,6 +366,31 @@ export class BedrockConsole extends EventEmitter {
     });
   }
 
+  /** A restart must not force-kill an unresponsive world and then reopen it. */
+  async stopForRestart(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('Redémarrage annulé.');
+    const child = this.child;
+    if (!child || !this.isReady) throw new Error('Bedrock n’est plus prêt pour un arrêt gracieux.');
+    const stopPromise = (async () => {
+      if (!this.sendCommand('stop')) throw new Error('La commande d’arrêt Bedrock n’a pas pu être envoyée.');
+      this.intentionalStops.add(child);
+      this.ready = false;
+      // Wait for the streams to close as well as the process to exit, and do
+      // not reopen the world after a crash or signal during the stop request.
+      if (!await this.waitForClose(child, timeoutMs, signal)) throw new BedrockStopTimeoutError(timeoutMs);
+      if (child.exitCode !== 0 || child.signalCode !== null) {
+        throw new Error('Bedrock ne s’est pas arrêté proprement ; aucun nouveau processus n’a été démarré.');
+      }
+    })();
+    this.stopPromise = stopPromise;
+    try {
+      await stopPromise;
+    } finally {
+      if (this.stopPromise === stopPromise) this.stopPromise = null;
+    }
+  }
+
   async stop(timeoutMs: number): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     const stopPromise = this.performStop(timeoutMs);
@@ -396,6 +449,31 @@ export class BedrockConsole extends EventEmitter {
     await this.logFile.close();
   }
 
+  private async waitForClose(child: ChildProcess, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+    if (this.closedChildren.has(child)) return true;
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('Redémarrage annulé.');
+    return new Promise<boolean>((resolve, reject) => {
+      let finished = false;
+      let timer: NodeJS.Timeout;
+      const finish = (closed: boolean, error?: Error) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        child.removeListener('close', onClose);
+        signal?.removeEventListener('abort', onAbort);
+        if (error) reject(error);
+        else resolve(closed || this.closedChildren.has(child));
+      };
+      const onClose = () => finish(true);
+      const onAbort = () => finish(false, signal?.reason instanceof Error ? signal.reason : new Error('Redémarrage annulé.'));
+      child.once('close', onClose);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => finish(false), timeoutMs);
+      if (signal?.aborted) onAbort();
+      else if (this.closedChildren.has(child)) finish(true);
+    });
+  }
+
   private async waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
     if (this.closedChildren.has(child)) return true;
     return new Promise<boolean>((resolve) => {
@@ -420,7 +498,11 @@ export class BedrockConsole extends EventEmitter {
   }
 
   private isReadyMessage(text: string): boolean {
-    return /\bserver started\b|ipv4 supported, port:\s*19132|listening on (?:udp )?port\s*19132/i.test(text);
+    // BDS can announce UDP before loading finishes. Recognize only an exact
+    // startup message with no prefix, [INFO], or the observed timestamped
+    // INFO prefix. Arbitrary bracketed player/chat text is not a log prefix.
+    // Other BDS formats remain unconfirmed rather than being guessed ready.
+    return /^[ \t]*(?:\[(?:(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?::\d{1,6}|\.\d{1,6})?)[ \t]+)?INFO\][ \t]*)?server started\.?[ \t]*$/i.test(text);
   }
 
   private consumeLine(rawLine: string, stream: 'stdout' | 'stderr'): void {
@@ -471,6 +553,8 @@ export function attachConsoleWebSocket(
   auth: PanelAuthService,
   bedrockConsole: BedrockConsole,
   stateStore: StateStore,
+  /** External commands must not bypass an active lifecycle or world reservation. */
+  isOperationBusy: () => boolean,
   audit?: Pick<AuditLog, 'record'>,
   trustProxy?: ProxyTrustFunction,
 ): { close: () => Promise<void> } {
@@ -589,6 +673,12 @@ export function attachConsoleWebSocket(
       const trimmed = command.trim();
       if (!hasMinimumRole(principal.role, 'admin') && !isOperatorConsoleCommandAllowed(trimmed)) {
         send({ type: 'error', error: 'Le rôle administrateur est requis pour cette commande Bedrock.' });
+        return;
+      }
+      let operationBusy = true;
+      try { operationBusy = isOperationBusy(); } catch { /* Fail closed if the reservation state is unavailable. */ }
+      if (operationBusy) {
+        send({ type: 'error', error: 'Une opération Bedrock ou une sauvegarde est en cours ; commandes console temporairement suspendues.' });
         return;
       }
       if (!bedrockConsole.sendCommand(trimmed)) {

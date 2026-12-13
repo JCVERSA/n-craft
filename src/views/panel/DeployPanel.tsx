@@ -106,7 +106,7 @@ export function DeployPanel({
         variant="deployment"
         eyebrow="DÉPLOIEMENT BEDROCK"
         title="Déployer Bedrock"
-        description="Choisis une build BDS et sa sauvegarde. Enregistrer les propriétés laisse Bedrock arrêté; changer de version ou de monde lance le déploiement et son redémarrage."
+        description="Choisis une build BDS et son dossier monde. Enregistrer les propriétés laisse Bedrock arrêté ; changer de version ou de monde demande un déploiement et un démarrage non encore confirmés."
       />
       <section className="ncraft-workspace-grid ncraft-workspace-grid--single">
         <NetherCard
@@ -123,7 +123,7 @@ export function DeployPanel({
                 <ShieldCheck size={18} />
                 <div className="callout-copy">
                   <strong>Mise à jour non destructive</strong>
-                  <span>Le monde, les packs, les permissions et les fichiers non modifiés sont conservés. Les réglages peuvent être enregistrés lorsque Bedrock est arrêté.</span>
+                  <span>Les réglages peuvent être enregistrés lorsque Bedrock est arrêté. Conserve des sauvegardes indépendantes avant toute opération.</span>
                 </div>
               </div>
             )}
@@ -199,7 +199,7 @@ export function DeployPanel({
                 ))}
               </div>
               {worldsForSelectedVersion.length === 0 && <p className="world-choice-note">Aucun monde prêt n’est associé à cette version exacte. Les mondes d’autres versions ne sont jamais proposés ici.</p>}
-              {selectedWorld && selectedWorld.version === configuration.version && <p className="world-choice-note"><ShieldCheck size={14} /> Le dossier et les chunks de « {selectedWorld.name} » seront repris tels quels. Les réglages modifiables seront appliqués; la seed reste verrouillée.</p>}
+              {selectedWorld && selectedWorld.version === configuration.version && <p className="world-choice-note"><ShieldCheck size={14} /> Le déploiement ciblera le dossier de « {selectedWorld.name} », sans confirmer le monde effectivement chargé. Les réglages modifiables seront appliqués ; la seed reste verrouillée. Vérifie tes sauvegardes.</p>}
             </fieldset>
 
             <div className="nether-form-grid">
@@ -209,7 +209,7 @@ export function DeployPanel({
               </label>
               {selectedWorld ? (
                 <div className="nether-field">
-                  <span>Monde existant · progression conservée</span>
+                  <span>Monde existant · chargement non vérifié</span>
                   <div className="world-selected-summary"><strong>{selectedWorld.name}</strong><small>BDS {selectedWorld.version} · dossier isolé</small></div>
                 </div>
               ) : (
@@ -303,10 +303,11 @@ export function DeployPanel({
                 <small id="allow-cheats-help">Cheats et commandes de jeu sur le serveur Bedrock.</small>
               </div>
               <div className="security-badges">
-                <span><LockKeyhole size={13} /> Auth Bedrock</span>
-                <span><Wifi size={13} /> UDP 19132</span>
-                <span><ShieldCheck size={13} /> Allow-list off</span>
+                <span><LockKeyhole size={13} /> Auth Bedrock non vérifiée</span>
+                <span><Wifi size={13} /> UDP 19132 · cible par défaut</span>
+                <span><ShieldCheck size={13} /> Allow-list non vérifiée</span>
               </div>
+              <p className="nether-inline-note">Une nouvelle configuration utilise par défaut online-mode=false et allow-list=false : sans authentification Xbox, une identité peut être usurpée. Les fichiers existants sont conservés ; le mode réellement utilisé n’est pas vérifié par le panneau.</p>
             </div>
 
             <SpringCheck

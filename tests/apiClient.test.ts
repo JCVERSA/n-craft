@@ -4,7 +4,7 @@ import test, { type TestContext } from 'node:test';
 import { ApiError, advanceSessionEpoch, apiPath, apiRequest, captureSessionGuard, isInterruptedRequest, onSessionUnauthorized } from '../src/api/client.ts';
 import { createPanelUser, listPanelUsers, login, logout, parseAuthStatus, restoreSession } from '../src/api/auth.ts';
 import { consoleWebSocketUrl, parseConsoleMessage } from '../src/api/console.ts';
-import { parsePlayerList, parseStatusResponse, parseWorldList } from '../src/api/contracts.ts';
+import { parsePlayerList, parseRestartResult, parseResumePreflight, parseStatusResponse, parseWorldList } from '../src/api/contracts.ts';
 import { permissionsForSession } from '../src/api/permissions.ts';
 import { StateStore } from '../src/state.ts';
 import type { AuthStatus } from '../src/types/backend.ts';
@@ -32,6 +32,25 @@ test('client confines requests to the same-origin API and validates successful J
   for (const path of ['https://outside.invalid/api', '//outside.invalid/api', '/../outside', '/%2e%2e/outside', '/api/x#fragment', '/\\outside']) {
     assert.throws(() => apiPath(path), kind('invalid-request'));
   }
+});
+
+test('a final-operation request rejects 202 even when its JSON claims success', async (context) => {
+  mockFetch(context, async () => json({ restarted: true }, 202));
+  await assert.rejects(apiRequest('/server/restart', { method: 'POST', body: '{}', expectedStatus: 200 }), kind('invalid-response'));
+});
+
+test('restart and world-preflight contracts reject accepted, incomplete or contradictory results', () => {
+  const state = new StateStore(os.tmpdir()).getSnapshot();
+  state.server.status = 'running';
+  state.server.pid = 123;
+  assert.equal(parseRestartResult({ restarted: true, state }).state.server.pid, 123);
+  for (const value of [{ accepted: true, state }, { restarted: true, state: { ...state, server: { ...state.server, status: 'starting' } } }, { restarted: true, state: { ...state, server: { ...state.server, pid: null } } }, { restarted: true, state: { ...state, server: { ...state.server, pid: 1.5 } } }]) {
+    assert.throws(() => parseRestartResult(value));
+  }
+  const valid = { world: { id: '1', name: 'World', version: '1.21.1' }, validated: true, loaded: false, mode: 'validation-only' };
+  assert.deepEqual(parseResumePreflight(valid), valid);
+  assert.throws(() => parseResumePreflight({ ...valid, loaded: true }));
+  assert.throws(() => parseResumePreflight({ ...valid, mode: 'switched' }));
 });
 
 test('client preserves binary upload bodies and does not invent a JSON content type', async (context) => {

@@ -24,6 +24,8 @@ const { OperationsView } = await import('../src/views/OperationsView.tsx');
 const { DeployPanel } = await import('../src/views/panel/DeployPanel.tsx');
 const { PanelLoginView } = await import('../src/views/panel/PanelLoginView.tsx');
 const { WorldsPanel } = await import('../src/views/panel/WorldsPanel.tsx');
+const { ConsolePanel } = await import('../src/views/panel/ConsolePanel.tsx');
+const { LocalQuickNote, LOCAL_QUICK_NOTE_KEY } = await import('../src/components/LocalQuickNote.tsx');
 const {
   defaultConfiguration,
   formatBytes,
@@ -193,6 +195,11 @@ test('DeployPanel enforces strict RBAC by locking adminXuids editing for non-adm
   assert.match(operatorMarkup, /Seuls les comptes admin ou propriétaire peuvent définir ou modifier les XUID/);
   assert.doesNotMatch(operatorMarkup, /aria-label="XUID administrateur 1"/);
   assert.doesNotMatch(operatorMarkup, /2535412894129841/);
+  assert.match(operatorMarkup, /Auth Bedrock non vérifiée/);
+  assert.match(operatorMarkup, /Allow-list non vérifiée/);
+  assert.match(operatorMarkup, /une identité peut être usurpée/);
+  assert.match(operatorMarkup, /sans confirmer le monde effectivement chargé/);
+  assert.doesNotMatch(operatorMarkup, /Allow-list off|les chunks[^<]*seront repris|progression conservée/);
 
   const adminMarkup = renderToStaticMarkup(h(DeployPanel, { ...baseProps, canAdmin: true }));
   assert.doesNotMatch(adminMarkup, /Seuls les comptes admin ou propriétaire peuvent définir ou modifier les XUID/);
@@ -212,6 +219,7 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
     activeWorld: world,
     startDisabled: false,
     worldManagerError: '',
+    resumePreflight: null,
     worldVersionOptions: [{ value: '1.21.130.4', label: 'BDS 1.21.130.4' }],
     worldImportVersion: '1.21.130.4',
     worldImportName: '',
@@ -238,6 +246,7 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
     onImportWorld: () => undefined,
     onChooseNewWorld: () => undefined,
     onChooseWorld: () => undefined,
+    onValidateResume: () => undefined,
     onStartServer: () => undefined,
     onExportWorld: () => undefined,
     onStartRenameWorld: () => undefined,
@@ -285,6 +294,14 @@ test('WorldsPanel renders computed sizeBytes and gates seed, export, and delete 
   }));
   assert.match(adminMarkup, /Exporter/);
   assert.match(adminMarkup, /> Supprimer</);
+
+  const preflightMarkup = renderToStaticMarkup(h(WorldsPanel, {
+    ...baseProps, activeWorld: undefined, canOperate: true, canAdmin: true, configurationLocked: false,
+    resumePreflight: { id: world.id, name: world.name, version: world.version! },
+  }));
+  assert.match(preflightMarkup, /Vérifier la reprise/);
+  assert.match(preflightMarkup, /Aucun monde n’a été sélectionné ni chargé/);
+  assert.match(preflightMarkup, /ne confirme pas le chargement/);
 
   const failedMarkup = renderToStaticMarkup(h(WorldsPanel, {
     ...baseProps, worlds: [], worldsLoad: 'error', readyPackWorlds: [], activeWorld: undefined,
@@ -358,6 +375,8 @@ test('OperationsView reserves snapshot and diagnostic downloads for admins', () 
   );
   assert.doesNotMatch(operatorHtml, /\/api\/server\/snapshots\/snap-1234567890\/download/);
   assert.doesNotMatch(operatorHtml, /href="\/api\/server\/diagnostics\/export"/);
+  assert.match(operatorHtml, /seul le monde de la configuration active peut être sauvegardé/);
+  assert.match(operatorHtml, /conserve des sauvegardes indépendantes/);
 
   const adminHtml = renderToStaticMarkup(
     h(DialogProvider, null, h(OperationsView, {
@@ -382,3 +401,21 @@ test('frontend sources preserve brand mark orientation, DialogProvider confirmat
   assert.doesNotMatch(operationsSource, /window\.confirm/);
 });
 
+
+test('disconnected console disables commands; local notes are explicitly browser-only and separate from Pixel Studio', () => {
+  const html = renderToStaticMarkup(h(ConsolePanel, {
+    reduceMotion: true, animatePanelEntry: false, canOperate: true, canAdmin: true,
+    serverRunning: true, consoleConnected: false, consoleLogs: [], consoleError: '', command: 'list',
+    logViewportRef: createRef<HTMLDivElement>(), onCommandChange: () => undefined, onSubmitCommand: () => undefined,
+  }));
+  assert.match(html, /Console déconnectée/);
+  assert.match(html, /disabled=""[^>]*aria-label="Commande Bedrock"/);
+  assert.match(html, /ne confirme pas l’exécution/);
+  assert.match(html, /commandes console sont suspendues pendant une opération ou une sauvegarde/);
+  assert.match(html, /commande brute envoyée avant peut encore agir/);
+  const note = renderToStaticMarkup(h(LocalQuickNote));
+  assert.match(note, /Texte en clair dans ce navigateur/);
+  assert.match(note, /Ne saisis ni mot de passe ni secret/);
+  assert.match(note, /Enregistrer la note locale/);
+  assert.notEqual(LOCAL_QUICK_NOTE_KEY, 'ncraft.pixel-studio.project.v1');
+});

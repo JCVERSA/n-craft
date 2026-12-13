@@ -97,7 +97,7 @@ export function PanelLoginView({
           {authStatus?.configured === false && (
             <div role="alert" className="nether-callout nether-callout--danger">
               <AlertTriangle size={17} />
-              <span>PANEL_TOKEN n’est pas configuré dans l’environnement du conteneur. Définis-le, puis redémarre le panneau.</span>
+              <span>PANEL_TOKEN n’est pas configuré dans l’environnement du panneau. Définis-le, puis redémarre le panneau.</span>
             </div>
           )}
           {authStatus === null && (

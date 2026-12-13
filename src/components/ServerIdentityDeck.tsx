@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { ChevronDown, Clock, Copy, Loader2, Play, Power, Terminal } from 'lucide-react';
+import { ChevronDown, Clock, Copy, Loader2, Play, Power, RotateCcw, Terminal } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { DeployConfiguration, ManagedWorld, PersistentPanelState, ScheduledRestartSnapshot } from '../types/backend.ts';
 import type { PanelTabId } from '../views/panel/panelHelpers.ts';
@@ -13,8 +13,8 @@ import './ServerIdentityDeck.css';
 
 /** The pinned design's notched identity card, populated exclusively from the live API. */
 export function ServerIdentityDeck({
-  server, config, world, pipelineBusy, startDisabled, stopDisabled, busyAction, scheduler,
-  providerName, address, canOperate, onStart, onStop, onSwitchPanel, onCopy,
+  server, config, world, pipelineBusy, startDisabled, stopDisabled, restartDisabled, busyAction, scheduler,
+  providerName, address, canOperate, onStart, onStop, onRestart, onSwitchPanel, onCopy,
 }: {
   server: PersistentPanelState['server'] | undefined;
   config: DeployConfiguration | null | undefined;
@@ -22,6 +22,7 @@ export function ServerIdentityDeck({
   pipelineBusy: boolean;
   startDisabled: boolean;
   stopDisabled: boolean;
+  restartDisabled: boolean;
   busyAction: string | null;
   scheduler: ScheduledRestartSnapshot | undefined;
   providerName: string;
@@ -29,6 +30,7 @@ export function ServerIdentityDeck({
   canOperate: boolean;
   onStart: () => void;
   onStop: () => void;
+  onRestart: () => void;
   onSwitchPanel: (tab: PanelTabId) => void;
   onCopy: (value: string, label: string) => void;
 }) {
@@ -86,6 +88,11 @@ export function ServerIdentityDeck({
                 ) : (
                   <motion.button type="button" disabled={startDisabled} {...getInteractiveButtonProps(reducedMotion, startDisabled, isTouch)} onClick={onStart} className="nether-btn nether-btn--primary">
                     {busyAction === 'start' ? <Loader2 size={15} className="spin-soft" /> : <Play size={15} />}{busyAction === 'start' ? 'Démarrage…' : 'Démarrer Bedrock'}
+                  </motion.button>
+                )}
+                {(server?.status === 'running' || busyAction === 'restart') && (
+                  <motion.button type="button" disabled={restartDisabled} {...getInteractiveButtonProps(reducedMotion, restartDisabled, isTouch)} onClick={onRestart} className="nether-btn nether-btn--quiet">
+                    {busyAction === 'restart' ? <Loader2 size={15} className="spin-soft" /> : <RotateCcw size={15} />}{busyAction === 'restart' ? 'Redémarrage…' : 'Redémarrer'}
                   </motion.button>
                 )}
                 <motion.button type="button" {...getInteractiveButtonProps(reducedMotion, false, isTouch)} onClick={() => onSwitchPanel('console')} className="nether-btn nether-btn--quiet"><Terminal size={15} /> Ouvrir la console</motion.button>

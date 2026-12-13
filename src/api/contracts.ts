@@ -72,8 +72,26 @@ export function parsePanelState(value: unknown): PersistentPanelState {
   if (state.activeConfig !== null) validateConfiguration(state.activeConfig);
   const verification = object(state.verification);
   check(oneOf(verification.eula, ['unverified', 'prompt_accepted', 'no_prompt_observed'])
-    && verification.operatorPersistence === 'unverified' && typeof verification.onlineMode === 'boolean');
+    && verification.operatorPersistence === 'unverified' && (verification.onlineMode === null || typeof verification.onlineMode === 'boolean'));
   return value as PersistentPanelState;
+}
+
+/** A restart is successful only when the server returned a confirmed live state. */
+export function parseRestartResult(value: unknown): { restarted: true; state: PersistentPanelState } {
+  const result = object(value);
+  check(result.restarted === true);
+  const state = parsePanelState(result.state);
+  check(state.server.status === 'running' && typeof state.server.pid === 'number' && Number.isSafeInteger(state.server.pid) && state.server.pid > 0);
+  return { restarted: true, state };
+}
+
+/** A world preflight is only a read-only validation, never proof of loading. */
+export function parseResumePreflight(value: unknown): { world: { id: string; name: string; version: string }; validated: true; loaded: false; mode: 'validation-only' } {
+  const result = object(value);
+  const world = object(result.world);
+  check(result.validated === true && result.loaded === false && result.mode === 'validation-only');
+  check(text(world.id) && text(world.name) && text(world.version));
+  return { world: { id: world.id as string, name: world.name as string, version: world.version as string }, validated: true, loaded: false, mode: 'validation-only' };
 }
 
 /** Reject malformed status payloads instead of fabricating offline/empty values. */

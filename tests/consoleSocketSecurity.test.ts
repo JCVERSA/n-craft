@@ -72,7 +72,11 @@ test('console WebSocket enforces production HTTPS, viewer redaction, admin-only 
   };
 
   const server = createServer();
-  const gateway = attachConsoleWebSocket(server, auth, bedrock as unknown as BedrockConsole, state, audit);
+  let reservation: 'idle' | 'busy' | 'unavailable' = 'idle';
+  const gateway = attachConsoleWebSocket(server, auth, bedrock as unknown as BedrockConsole, state, () => {
+    if (reservation === 'unavailable') throw new Error('private reservation detail');
+    return reservation === 'busy';
+  }, audit);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   context.after(async () => {
@@ -166,6 +170,19 @@ test('console WebSocket enforces production HTTPS, viewer redaction, admin-only 
     assert.match((await denied)[0].toString(), /administrateur/, `${JSON.stringify(command)} must fail closed`);
   }
 
+  reservation = 'busy';
+  const busyOperator = once(operatorWs, 'message');
+  operatorWs.send(JSON.stringify({ type: 'command', command: 'say blocked during snapshot' }));
+  assert.match((await busyOperator)[0].toString(), /sauvegarde.*cours/);
+  assert.deepEqual(bedrock.sentCommands, []);
+  reservation = 'unavailable';
+  const unavailable = once(operatorWs, 'message');
+  operatorWs.send(JSON.stringify({ type: 'command', command: 'list' }));
+  const unavailableText = (await unavailable)[0].toString();
+  assert.match(unavailableText, /commandes console temporairement suspendues/);
+  assert.doesNotMatch(unavailableText, /private reservation detail/);
+  assert.deepEqual(bedrock.sentCommands, []);
+  reservation = 'idle';
   operatorWs.send(JSON.stringify({ type: 'command', command: 'say Bonjour' }));
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.deepEqual(bedrock.sentCommands, ['say Bonjour']);
@@ -189,6 +206,12 @@ test('console WebSocket enforces production HTTPS, viewer redaction, admin-only 
   const [adminLineRaw] = await adminLinePromise;
   assert.match(adminLineRaw.toString(), /2535412894129841/);
 
+  reservation = 'busy';
+  const busyAdmin = once(adminWs, 'message');
+  adminWs.send(JSON.stringify({ type: 'command', command: 'stop' }));
+  assert.match((await busyAdmin)[0].toString(), /commandes console temporairement suspendues/);
+  assert.deepEqual(bedrock.sentCommands, ['say Bonjour']);
+  reservation = 'idle';
   adminWs.send(JSON.stringify({ type: 'command', command: 'op TrustedAdmin' }));
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.deepEqual(bedrock.sentCommands, ['say Bonjour', 'op TrustedAdmin']);

@@ -61,7 +61,7 @@ function initialState(): PersistentPanelState {
     verification: {
       eula: 'unverified',
       operatorPersistence: 'unverified',
-      onlineMode: false,
+      onlineMode: null,
     },
   };
 }
@@ -174,7 +174,9 @@ function normalizeState(value: unknown): PersistentPanelState {
         ? verification.eula
         : 'unverified',
       operatorPersistence: 'unverified',
-      onlineMode: false,
+      // Older state files hard-coded false even for preserved online-mode=true
+      // configurations. Neither a saved value nor a file proves runtime mode.
+      onlineMode: null,
     },
   };
 }

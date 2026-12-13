@@ -337,6 +337,8 @@ export class BedrockSnapshotManager {
     private readonly worldManager: WorldManager,
     private readonly bedrockConsole: BedrockConsole,
     private readonly state: StateStore,
+    /** Must be checked synchronously before acquiring the world queue. */
+    private readonly lifecycleBusy: () => boolean,
   ) {
     this.snapshotsDirectory = path.join(dataDirectory, 'snapshots');
     this.indexPath = path.join(this.snapshotsDirectory, 'index.json');
@@ -460,12 +462,16 @@ export class BedrockSnapshotManager {
 
   createSnapshot(worldId: string, reason: SnapshotReason = 'manual'): Promise<WorldSnapshot> {
     if (this.shuttingDown) return Promise.reject(new SnapshotManagerError('Le panneau s’arrête ; aucun nouveau snapshot ne sera lancé.', 503));
+    // Both sides acquire their reservation without an await: a restart must
+    // not stop Bedrock while an online save-hold/copy is being prepared.
+    if (this.lifecycleBusy() || this.worldManager.isBusy) return Promise.reject(new SnapshotManagerError('Une opération Bedrock ou une sauvegarde est en cours ; snapshot reporté.', 409));
     return this.trackOperation(this.worldManager.withExclusiveOperation(() => this.createSnapshotInternal(worldId, reason)));
   }
 
   async deleteSnapshot(id: string): Promise<void> {
     if (!isUuid(id)) throw new SnapshotManagerError('Identifiant de snapshot invalide.');
     if (this.shuttingDown) throw new SnapshotManagerError('Le panneau s’arrête ; aucune archive ne sera supprimée.', 503);
+    if (this.lifecycleBusy() || this.worldManager.isBusy) throw new SnapshotManagerError('Une opération Bedrock ou une sauvegarde est en cours ; suppression reportée.', 409);
     await this.trackOperation(this.worldManager.withExclusiveOperation(async () => {
       const index = this.records.findIndex((record) => record.id === id);
       if (index < 0) throw new SnapshotManagerError('Snapshot introuvable.', 404);
@@ -501,6 +507,7 @@ export class BedrockSnapshotManager {
   async restoreSnapshot(id: string): Promise<{ restored: WorldSnapshot; beforeRestore: WorldSnapshot | null }> {
     if (!isUuid(id)) throw new SnapshotManagerError('Identifiant de snapshot invalide.');
     if (this.shuttingDown) throw new SnapshotManagerError('Le panneau s’arrête ; aucune restauration ne sera lancée.', 503);
+    if (this.lifecycleBusy() || this.worldManager.isBusy) throw new SnapshotManagerError('Une opération Bedrock ou une sauvegarde est en cours ; restauration reportée.', 409);
     try {
       return await this.trackOperation(this.worldManager.withExclusiveOperation(async () => {
         const record = this.records.find((candidate) => candidate.id === id);
@@ -600,17 +607,24 @@ export class BedrockSnapshotManager {
       const panelState = this.state.getSnapshot();
       const server = panelState.server;
       const activeConfig = panelState.activeConfig;
-      if ((server.status === 'starting' || server.status === 'stopping'
-        || (server.status === 'failed' && server.pid !== null))
-        || (this.bedrockConsole.isRunning && !this.bedrockConsole.isReady)) {
-        throw new SnapshotManagerError('Le serveur change d’état ; attends qu’il soit complètement prêt ou arrêté avant de sauvegarder.', 409);
+      const childRunning = this.bedrockConsole.isRunning;
+      const childPid = this.bedrockConsole.pid;
+      const readyChildMatchesState = childRunning && this.bedrockConsole.isReady
+        && typeof childPid === 'number' && Number.isSafeInteger(childPid) && childPid > 0
+        && server.status === 'running' && server.pid === childPid;
+      const confirmedStopped = !childRunning && server.pid === null
+        && (server.status === 'stopped' || server.status === 'failed');
+      if (!readyChildMatchesState && !confirmedStopped) {
+        throw new SnapshotManagerError('L’état du processus Bedrock est ambigu ; attends qu’il soit prêt ou arrêté avant de sauvegarder.', 409);
       }
-      const isActiveOnlineWorld = this.bedrockConsole.isReady
-        && server.status === 'running'
-        && activeConfig?.levelName === world.folder
-        && activeConfig.version === world.version;
+      if (readyChildMatchesState && (activeConfig?.levelName !== world.folder || activeConfig.version !== world.version)) {
+        // The panel cannot prove which world Bedrock actually opened. Treating a
+        // different folder as safely offline could copy a live LevelDB without
+        // save hold/query. Require a stopped server for every other world.
+        throw new SnapshotManagerError('Arrête Bedrock pour sauvegarder un autre monde : le monde effectivement chargé n’est pas vérifié.', 409);
+      }
 
-      if (isActiveOnlineWorld) {
+      if (readyChildMatchesState) {
         holdAttempted = true;
         if (!this.bedrockConsole.sendCommand('save hold')) {
           throw new SnapshotManagerError('Impossible d’envoyer « save hold » à Bedrock ; aucun fichier n’a été copié.', 409);

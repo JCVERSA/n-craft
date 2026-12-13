@@ -31,7 +31,6 @@ export class PlayerRoster {
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('format invalide');
       const value = parsed as Record<string, unknown>;
       if (value.schemaVersion !== ROSTER_SCHEMA || !Array.isArray(value.players)) throw new Error('schéma invalide');
-      const now = new Date().toISOString();
       for (const item of value.players.slice(-MAX_PLAYERS)) {
         if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
         const record = item as Record<string, unknown>;
@@ -45,7 +44,9 @@ export class PlayerRoster {
           name: record.name.slice(0, 80),
           online: false,
           firstSeenAt: record.firstSeenAt,
-          lastSeenAt: record.online === true ? now : record.lastSeenAt,
+          // Panel startup is not a player event. Preserve the last observation
+          // instead of inventing a new last-seen time for a stale online flag.
+          lastSeenAt: record.lastSeenAt,
         };
         this.players.set(player.id, player);
       }
@@ -66,12 +67,12 @@ export class PlayerRoster {
   }
 
   markAllOffline(): Promise<void> {
-    const now = new Date().toISOString();
     let changed = false;
     for (const [id, player] of this.players) {
       if (!player.online) continue;
       changed = true;
-      this.players.set(id, { ...player, online: false, lastSeenAt: now });
+      // A process exit ends the observed session, but is not a player log.
+      this.players.set(id, { ...player, online: false });
     }
     return changed ? this.persist() : Promise.resolve();
   }

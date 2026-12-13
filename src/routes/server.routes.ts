@@ -11,9 +11,9 @@ import {
   redactWorldForRole,
   type PanelAuthService,
 } from '../auth.ts';
-import { DeployInProgressError, DeployPipeline, ServerNotInstalledError, ServerRunningError } from '../bedrock/deployPipeline.ts';
+import { DeployInProgressError, DeployPipeline, ServerNotInstalledError, ServerNotReadyError, ServerRunningError } from '../bedrock/deployPipeline.ts';
 import { ConfigurationError, validateDeployConfiguration } from '../bedrock/configWriter.ts';
-import { BedrockConsole } from '../bedrock/console.ts';
+import { BedrockConsole, BedrockStartTimeoutError, BedrockStopTimeoutError } from '../bedrock/console.ts';
 import type { BedrockRestartScheduler } from '../bedrock/scheduler.ts';
 import type { StateStore } from '../state.ts';
 import { requireSameOrigin } from '../security.ts';
@@ -145,7 +145,7 @@ function stoppedForWorldMutation(dependencies: ServerRouteDependencies): string 
   const status = dependencies.state.getSnapshot().server;
   if (dependencies.bedrockConsole.isRunning || status.status === 'running' || status.status === 'starting' || status.status === 'stopping'
     || (status.status === 'failed' && status.pid !== null)) return 'Arrête Bedrock avant de modifier, importer ou supprimer un monde ou ses packs.';
-  if (dependencies.pipeline.isRunning || dependencies.worldManager.isBusy) return 'Attends la fin de l’opération Bedrock ou du snapshot avant de gérer les mondes.';
+  if (dependencies.pipeline.isRunning || dependencies.pipeline.isShuttingDown || dependencies.worldManager.isBusy) return 'Attends la fin de l’opération Bedrock ou du snapshot avant de gérer les mondes.';
   return null;
 }
 
@@ -378,6 +378,32 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       response.json({ worlds: worlds.map((world) => redactWorldForRole(world, principal.role)) });
     } catch (error) {
       next(error);
+    }
+  });
+
+  router.get('/worlds/:id/resume-preflight', requireOperator, requireSameOrigin, async (request, response) => {
+    // This read can reserve the world queue while scanning; prevent a different
+    // site from triggering it with an authenticated operator's browser.
+    response.setHeader('Cache-Control', 'no-store');
+    const unavailable = stoppedForWorldMutation(dependencies);
+    if (unavailable) { response.status(409).json({ error: unavailable }); return; }
+    const active = dependencies.state.getSnapshot().activeConfig;
+    if (!active) { response.status(409).json({ error: 'Aucune configuration Bedrock installée à comparer.' }); return; }
+    try {
+      // The world queue is reserved synchronously before any filesystem await.
+      const world = await dependencies.worldManager.validateResumeCandidate(request.params.id, active);
+      if (!currentPrincipal(request, response, 'operator')) return;
+      const current = dependencies.state.getSnapshot().activeConfig;
+      if (stoppedForWorldMutation(dependencies) || !current || current.version !== active.version || current.levelName !== active.levelName) {
+        response.status(409).json({ error: 'L’état a changé pendant la vérification ; recommence.' });
+        return;
+      }
+      response.setHeader('Cache-Control', 'no-store');
+      response.json({ world, validated: true, loaded: false, mode: 'validation-only' });
+    } catch (error) {
+      if (!currentPrincipal(request, response, 'operator')) return;
+      if (error instanceof WorldManagerError) { response.status(error.statusCode).json({ error: error.message }); return; }
+      response.status(500).json({ error: 'Impossible de vérifier ce monde sans modification.' });
     }
   });
 
@@ -1191,10 +1217,9 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
     }
   }));
 
-  router.post('/stop', requireSameOrigin, async (request, response) => {
+  router.post('/stop', requireSameOrigin, exclusiveConfiguration(async (request, response) => {
     try {
-      await dependencies.recovery.prepareManualStop();
-      await dependencies.pipeline.stop();
+      await dependencies.pipeline.stop(() => dependencies.recovery.prepareManualStop());
       await audit(request, 'bedrock-stop-requested', 'Arrêt manuel demandé; reprise automatique désactivée pour cet arrêt.');
       const principal = currentPrincipal(request, response);
       if (!principal) return;
@@ -1209,7 +1234,49 @@ export function createServerRouter(dependencies: ServerRouteDependencies): Route
       }
       response.status(500).json({ error: visibleUnexpectedError(request, error, 'Échec de l’arrêt du serveur.') });
     }
-  });
+  }));
+
+  router.post('/restart', requireSameOrigin, exclusiveConfiguration(async (request, response) => {
+    if (request.body?.confirm !== 'RESTART_BEDROCK') {
+      response.status(400).json({ error: 'Confirme explicitement le redémarrage Bedrock.' });
+      return;
+    }
+    const schedulerPhase = dependencies.scheduler.getSnapshot().phase;
+    if (schedulerPhase === 'countdown' || schedulerPhase === 'restarting') {
+      response.status(409).json({ error: 'Un redémarrage planifié est déjà en cours ; attends sa fin.' });
+      return;
+    }
+    try {
+      // restartExisting reserves the lifecycle synchronously. Its promise only
+      // resolves after the old process exits and the new one reports ready.
+      await dependencies.pipeline.restartExisting();
+      await audit(request, 'bedrock-restarted', 'Bedrock a signalé son démarrage pendant le redémarrage manuel ; son état peut évoluer ensuite.');
+      // Recheck after the asynchronous audit write as the child may have exited.
+      const state = dependencies.state.getSnapshot();
+      if (!dependencies.bedrockConsole.isReady || dependencies.bedrockConsole.pid === null
+        || state.server.status !== 'running' || state.server.pid !== dependencies.bedrockConsole.pid) {
+        throw new Error('Le nouvel état Bedrock ne peut pas être confirmé.');
+      }
+      const principal = currentPrincipal(request, response, 'operator');
+      if (!principal) return;
+      response.json({ restarted: true, state: redactPanelStateForRole(state, principal.role) });
+    } catch (error) {
+      await audit(request, 'bedrock-restart-failed', 'Le redémarrage manuel n’a pas été confirmé.');
+      if (!currentPrincipal(request, response, 'operator')) return;
+      if (error instanceof DeployInProgressError || error instanceof ServerNotInstalledError || error instanceof ServerNotReadyError) {
+        response.status(409).json({ error: error.message });
+        return;
+      }
+      const timeout = error instanceof BedrockStartTimeoutError || error instanceof BedrockStopTimeoutError;
+      response.status(timeout ? 504 : 502).json({
+        error: error instanceof BedrockStopTimeoutError
+          ? 'Bedrock n’a pas confirmé son arrêt gracieux dans le délai. Aucun nouveau processus n’a été démarré ; vérifie le serveur.'
+          : timeout
+            ? 'Bedrock n’a pas confirmé son démarrage dans le délai ; vérifie son état avant de réessayer.'
+            : visibleUnexpectedError(request, error, 'Le redémarrage n’a pas été confirmé ; vérifie l’état du serveur.'),
+      });
+    }
+  }));
 
   return router;
 }

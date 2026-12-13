@@ -8,7 +8,7 @@
 </h1>
 
 <strong>A private, single-instance control panel for Minecraft Bedrock Dedicated Server.</strong><br>
-Deploy and operate Bedrock from the Linux container you already have — without Docker-in-Docker or a database.
+Operate Bedrock from an existing Linux host or container — without Docker-in-Docker or a database.
 
 [![CI](https://github.com/JCVERSA/n-craft/actions/workflows/ci.yml/badge.svg?branch=arena%2Fd39673a7-n-craft)](https://github.com/JCVERSA/n-craft/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/badge/Node.js-20.19%2B%20%7C%2022.12%2B-339933.svg?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
@@ -27,8 +27,8 @@ Deploy and operate Bedrock from the Linux container you already have — without
 ## What You Get
 
 - **One control panel for one Bedrock instance.** Manage deployment, settings, server lifecycle, diagnostics, logs, and tunnel status from a browser dashboard.
-- **Runs in your existing Linux container.** No Docker daemon, nested container, Dockerfile, or database is added. Configuration, state, logs, and tunnel data use local files; persist `DATA_DIR`.
-- **Non-destructive deployment.** Deploy verifies and stages the server archive before applying it. Worlds, backups, custom packs, structures, and files not supplied by the archive are preserved.
+- **Runs in an existing Linux environment.** No Docker daemon, nested container, Dockerfile, or database is added. Configuration, state, logs, and tunnel data use local files; persist `DATA_DIR`.
+- **Staged deployment.** Deploy checks and stages a server archive before merging it into the existing installation. This is not a crash-atomic update or a verified world switch; keep independent backups.
 - **A public UDP tunnel is optional.** Portwarp is the default provider; Localtonet and Playit remain explicit alternatives. Tunnels are created and approved by the operator, not silently provisioned by Nebula Craft.
 - **An optional, tightly scoped in-game assistant.** `!aide` and `!joueurs` are local read-only commands; the latter exposes only the online count, never names or XUIDs. Only `.. ` questions go to AI providers. Unknown `!` commands stay local. The assistant has no tools or server-command capability; replies are public to players.
 - **Explicit security boundaries & role-based access control.** `PANEL_TOKEN` authenticates the `owner`, who can create scoped `admin`, `operator`, and `viewer` accounts. Secrets stay on the server, sensitive flows require operator/admin action, HTTPS is enforced in production (including WebSocket console upgrades), revoked sessions close active WebSockets immediately, and fonts (`Space Grotesk` and `JetBrains Mono`) are self-hosted locally with zero external CDN requests.
@@ -38,7 +38,7 @@ Deploy and operate Bedrock from the Linux container you already have — without
 
 ## Quick Start
 
-These steps install Nebula Craft into an **existing Debian/Ubuntu Linux x86_64 container**. They do not install or start Bedrock automatically. Run the installer as root if you want it to install missing system packages; non-root containers must already have the prerequisites below.
+These instructions were written for an existing Debian/Ubuntu Linux x86_64 environment. The intended VPS deployment is **manual**, and this phase did not test or deploy to a VPS. The steps do not install or start Bedrock automatically. Review them against the target host; only run the installer as root if you intend it to install system packages. Non-root environments must already have the prerequisites below.
 
 ### 1. Download and inspect the installer
 
@@ -57,13 +57,13 @@ ncraft start
 ncraft env get PANEL_TOKEN --reveal
 ```
 
-Open the public **HTTPS URL** configured for your container and sign in with the token. Run the second command locally in the container only: never paste the token into chat, a dashboard field, Git, or a public issue.
+Open the **HTTPS URL** you configured for your server and sign in with the token. Run the second command locally on that server only: never paste the token into chat, a dashboard field, Git, or a public issue.
 
 ### 3. Deploy and operate Bedrock
 
-Use the authenticated dashboard to select and deploy a Bedrock build, then manage the server with **Start** and **Stop**. A successful Deploy starts Bedrock again after applying the update. Starting the panel alone does not start the game server.
+Use the authenticated dashboard to request a Bedrock deployment and manage the server with **Start**, **Stop** and confirmed **Restart**. A deployment request is accepted before startup completes; verify its later state. Starting the panel alone does not necessarily start the game server. World preflight does not switch or verify a loaded world; see [operational limits](docs/PHASE_3D_OPERATIONS.md).
 
-Check the installation from the container with:
+Check the installation locally with:
 
 ```bash
 ncraft status
@@ -77,11 +77,11 @@ The authenticated dashboard uses the actual session and role, server status, set
 
 **Démo isolée** opens `/demo.html`, a separately built, client-only preview of the supplied interface. Its role switcher, players, throughput/ping, faults, disk changes, chatbot approvals and other prototype actions are simulated. It begins with a simulated login screen and keeps a warning visible. The demo makes no live API/WebSocket calls; its content security policy also blocks connections and form submissions. It still loads local static assets from the same origin, and user-clicked external links can navigate elsewhere. It is not a separate security boundary against malicious scripts, and opening it does not log out a real panel session.
 
-The demo was derived from [JCVERSA/ncrafto](https://github.com/JCVERSA/ncrafto) at commit `43ab94e7663f4047a2493779cb128c0f86a205c9`; the live shell adapts its visual direction around the existing backend. The reference had no repository-level license file at that commit. Check redistribution rights before distributing it; component notices and [asset credits](ASSET-CREDITS.md) remain applicable.
+The demo was derived from [JCVERSA/ncrafto](https://github.com/JCVERSA/ncrafto) at commit `43ab94e7663f4047a2493779cb128c0f86a205c9`; the live shell adapts a later pinned reference around the existing backend. The reference has no repository-level license file. Its owner confirmed authorization to reuse the referenced UI source and assets for this integration; component notices, applicable third-party terms and [asset credits](ASSET-CREDITS.md) remain applicable.
 
 ## Installation and Runtime Requirements
 
-### Existing-container installer
+### Existing-environment installer
 
 On Debian/Ubuntu amd64, the installer checks prerequisites and, when run as root with `apt`, can install missing system packages and Node.js 22. It clones or fast-forward-updates the repository, runs `npm ci --ignore-scripts`, verifies the prebuilt `raknet-node` binding used by the chatbot, and builds the panel. Optional native install scripts are skipped so `raknet-native` is not compiled. OpenPGP.js verifies Ubuntu metadata; a separate `gpgv` package is not required.
 
@@ -110,7 +110,7 @@ ncraft start
 - glibc 2.29 or newer, `libcurl.so.4`, `dpkg-deb`, and `ldd`.
 - Node.js 20.19+ or 22.12+; Node.js 22 LTS is recommended; npm is required.
 
-When run as root with `apt`, `scripts/install.sh` installs Node.js 22, `libcurl4`, and basic system tools when needed. `ncraft setup` can install `dpkg` and `libc-bin` if `dpkg-deb` or `ldd` is missing and it has root privileges plus `apt`. In a non-root container, Node/npm and the system packages must already be available; otherwise setup reports the missing prerequisite and stops without touching worlds. `npm ci --ignore-scripts` installs and verifies OpenPGP.js and the prebuilt `raknet-node` binding; a separate `gpgv` package and a native compiler are not required for installation.
+When run as root with `apt`, `scripts/install.sh` installs Node.js 22, `libcurl4`, and basic system tools when needed. `ncraft setup` can install `dpkg` and `libc-bin` if `dpkg-deb` or `ldd` is missing and it has root privileges plus `apt`. In a non-root environment, Node/npm and the system packages must already be available; otherwise setup reports the missing prerequisite and stops without touching worlds. `npm ci --ignore-scripts` installs and verifies OpenPGP.js and the prebuilt `raknet-node` binding; a separate `gpgv` package and a native compiler are not required for installation.
 
 ### Legacy OpenSSL runtime
 
@@ -118,7 +118,7 @@ Some older BDS releases require OpenSSL 1.1, which is end-of-life. Before starti
 
 ### Memory and disk
 
-Available memory below **4 GiB** is a warning, not a hard block. The build, tunnel client, and Bedrock share the container memory limit, so an out-of-memory termination is possible. Check free disk space before Deploy as well.
+Available memory below **4 GiB** is a warning, not a hard block. The build, tunnel client, and Bedrock share the available host or container memory budget, so an out-of-memory termination is possible. Check free disk space before Deploy as well.
 
 ## `ncraft` Command Reference
 
@@ -127,7 +127,7 @@ The installer creates an `ncraft` link to `manage.sh`: `/usr/local/bin` for root
 | Command | Behavior |
 | --- | --- |
 | `ncraft setup` | Runs `npm ci --ignore-scripts`, native-binding checks, and the production build. |
-| `ncraft start` | Starts the panel in the background inside the container. |
+| `ncraft start` | Starts the panel in the background. |
 | `ncraft stop` | Gracefully stops the panel and its child processes. |
 | `ncraft restart` | Restarts the panel. |
 | `ncraft status` | Shows panel state, HTTP health, memory, and masked variables. |
@@ -158,9 +158,9 @@ Run `ncraft uninstall --dry-run` first. A normal `ncraft uninstall` asks for con
 
 The operation refuses an unrelated process using the installation, an active lifecycle/installer/manager lock, an unknown runtime path, a hidden `/proc` process, or a child that does not stop gracefully. It never kills an unrelated listener or forcibly kills a panel child. On systems where permissions or `hidepid` prevent complete process inspection, the owner must arrange full visibility or handle removal manually; a command line alone is not proof that a hidden process is unrelated. Stale locks must be inspected manually, never blindly deleted. Missing or unsafe ownership evidence leaves the affected optional binaries in place. Partial failures are reported; inspect the printed backup and remaining files before retrying.
 
-`ncraft start` starts only the dashboard. Start Bedrock with **Start** in the dashboard. Closing a browser tab does not stop the panel; stopping the container stops the panel and its children. Bedrock does not automatically start after a container restart: open the dashboard and start it yourself.
+`ncraft start` starts the dashboard; by default, start Bedrock separately with **Start**. Closing a browser tab does not stop the panel. Graceful panel shutdown attempts to stop its child processes; forced host or container shutdown may interrupt writes. Optional recovery settings can request Bedrock startup after a panel restart when the remembered desired state permits it.
 
-The panel token is never printed by `setup`, `status`, `doctor`, or `env list`. To reveal it locally in the container:
+The panel token is never printed by `setup`, `status`, `doctor`, or `env list`. To reveal it locally on the server:
 
 ```bash
 ncraft env get PANEL_TOKEN --reveal
@@ -280,16 +280,18 @@ The OAuth cache stays server-side in `DATA_DIR/bedrock-chatbot/auth` (directory 
 
 Shared player conversation memory contains only the 10 most recent exchanges that began with `..`; it expires after 30 minutes without a request and is never written to disk. It is cleared whenever Bedrock stops/restarts and whenever the panel restarts. Command cooldowns temporarily keep a sender key (XUID when available, otherwise a player name or anonymous fallback) in memory for rate limiting; these keys are never persisted. `DATA_DIR/bedrock-chatbot/quota.json` stores only the UTC day and an aggregate AI-request count — no messages, replies, player names, or XUIDs. The dashboard does not display chat history.
 
-## Server Lifecycle and Non-Destructive Deploy
+## Server Lifecycle and Deployment
 
-- **Deploy requires Bedrock to be stopped.** The ZIP is verified and extracted to a temporary directory, then merged without deleting `BEDROCK_SERVER_DIR`. After an update, Bedrock starts again automatically. The tunnel is not interrupted.
+**World-switch limitation:** the legacy deployment flow is not a crash-transactional, verified world switch. Its request may return 202 and its automatic target-world snapshot is subject to retention; neither proves which world loaded nor replaces independent backups. The new world-resume check is validation-only. See [Phase 3D](docs/PHASE_3D_OPERATIONS.md#world-resume-preflight-only).
+
+- **Deploy requires Bedrock to be stopped.** The ZIP is checked and extracted to a temporary directory, then merged without deleting `BEDROCK_SERVER_DIR`. Download origin and archive safety checks are not a vendor signature verification. After an update the panel attempts to start Bedrock; the request does not prove success or loaded-world identity.
 - While Bedrock is online, settings and version selection are locked. After Bedrock stops, settings can be edited. **Save Settings** writes only changed values to `server.properties`/`permissions.json`, without downloading a ZIP or starting Bedrock; the server remains stopped until manually started. If the version changes, **Update & Start** applies edited settings and deploys.
-- Updates preserve worlds (`worlds`), backups, custom packs, structures, and files not provided by the archive — including permissions and settings. Official global packs in the archive are refreshed only when manifest UUIDs match; a custom pack with the same name but a different UUID is not replaced. Bedrock permissions outside the panel's admin list remain intact. Changing the world name selects another directory or creates it if absent; the previous world remains untouched. The seed applies only when a new world is generated.
+- The merge is designed to preserve worlds (`worlds`), backups, custom packs, structures, and files not provided by the archive. Official global packs are refreshed only when manifest UUIDs match; a custom pack with the same name but a different UUID is not replaced. Bedrock permissions outside the panel's admin list are retained by settings updates. A changed world name targets another directory; the seed applies only when a new world is generated. Interruptions and external writers remain risks; inspect the result and maintain independent backups.
 - If preflight, download, extraction, or dependency verification fails before shutdown, an already-running server keeps running and a stopped server stays stopped. Worlds and packs are not deleted. Copy failures are reported so the operator can retry Deploy.
-- **Start** launches the installed binary without deleting or rewriting the world. **Stop** requests a graceful server shutdown. These actions do not start, stop, or delete Portwarp, Localtonet, or Playit tunnels.
-- The dashboard reports player counts from Bedrock join/leave events, uptime since the last server start, and CPU/RAM for the Bedrock child process inside the container. CPU/RAM readings do not include the panel or host.
-- By default, Bedrock announces a countdown from **03:55 to 04:00** and gracefully restarts every day at **04:00 Africa/Douala**. It announces once per minute and restarts even if players are connected. An admin/owner can stage time, timezone, warning duration, and enablement in **Operations**, or configure `BDS_RESTART_TIME`, `BDS_RESTART_TIMEZONE`, `BDS_RESTART_WARNING_MINUTES`, and `BDS_RESTART_ENABLED` in `.env`; restart the panel to apply. After a container stop/restart, Bedrock itself remains stopped until Start; the schedule only restarts an instance that is already running.
-- Nebula Craft keeps `server-port=19132`, `server-portv6=19133`, `online-mode=false`, and `allow-list=false` under panel control. Saving settings changes only requested keys and preserves unknown properties, unmanaged permissions, and world data.
+- **Start** launches the installed binary. **Stop** requests a graceful shutdown but can fall back to SIGTERM/SIGKILL, potentially interrupting writes. **Restart** checks the configured world and `level-name` before stopping and again before spawning; it waits for a clean old-process exit and a recognized startup line, and does not force-kill an unresponsive old process to launch a replacement. These restart-specific checks do not verify world integrity, loaded-world identity or public access; ordinary Start and recovery have different guarantees. These actions do not intentionally stop or delete tunnels. Console commands are rejected during lifecycle/world reservations, but previously admitted commands can still execute later. Use panel controls instead of raw `stop` or save commands during coordinated work.
+- The dashboard reports player counts observed in Bedrock join/leave logs, uptime since the last server start, and CPU/RAM for the Bedrock child process. Counts can be incomplete; CPU/RAM readings do not include the panel or host.
+- By default, a scheduled restart is attempted at **04:00 Africa/Douala**, with a countdown from **03:55**, even if players are connected. It only targets a ready, running instance and can be cancelled or fail; it will not force-kill an unresponsive old child to start a replacement. An admin/owner can stage time, timezone, warning duration and enablement in **Operations**, or configure `BDS_RESTART_TIME`, `BDS_RESTART_TIMEZONE`, `BDS_RESTART_WARNING_MINUTES` and `BDS_RESTART_ENABLED` in `.env`; restart the panel to apply. Separate crash-recovery settings can optionally start Bedrock after the panel restarts.
+- New configuration files default to `server-port=19132`, `server-portv6=19133`, `online-mode=false`, and `allow-list=false`. Disabling Xbox authentication permits impersonation. Existing properties are preserved during unrelated settings changes; the panel does not independently verify runtime authentication or allow-list mode.
 
 ### Advanced Bedrock properties
 
@@ -313,13 +315,14 @@ Pack activation itself does **not** change `texturepack-required`, permissions, 
 
 ### Role-based access control (RBAC)
 
-Sign in with an empty username and `PANEL_TOKEN` for the `owner` session, or create named `scrypt`-hashed accounts in **Operations** (`data/panel-users.json`, mode `0600`). Sessions use `HttpOnly`, `SameSite=Strict` cookies (`Secure` in production), bounded in memory, with immediate WebSocket termination (`4401`) when a session is logged out, deleted, or downgraded.
+Sign in with an empty username and `PANEL_TOKEN` for the `owner` session, or create named `scrypt`-hashed accounts in **Operations** (`data/panel-users.json`, mode `0600`). Sessions use `HttpOnly`, `SameSite=Strict` cookies (`Secure` in production), bounded in memory, with WebSocket termination on logout/deletion (`4401`) or role change (`4403`).
 
 | Capability | `viewer` | `operator` | `admin` | `owner` (`PANEL_TOKEN`) |
 | --- | :---: | :---: | :---: | :---: |
 | View server status, worlds, packs, metrics, RakNet UDP probe, redacted diagnostics | Yes (seeds, `adminXuids`, and setup codes redacted) | Yes | Yes | Yes |
-| Start / Stop Bedrock, deploy builds, import/rename worlds, edit gameplay settings | No | Yes | Yes | Yes |
-| Export `.mcworld` worlds, create & download snapshots, use Pixel Studio AI, link tunnels/chatbot | No | Yes | Yes | Yes |
+| Start / Stop / Restart Bedrock, validate world preflight, deploy builds, import/rename worlds, edit gameplay settings | No | Yes | Yes | Yes |
+| Create snapshots, use Pixel Studio AI, link tunnels/chatbot | No | Yes | Yes | Yes |
+| Export `.mcworld` worlds and download snapshots | No | No | Yes | Yes |
 | Send standard Bedrock console commands over `/api/server/console` | No | Yes | Yes | Yes |
 | Modify `adminXuids`, send `op` / `deop` / `allowlist` / `permission` / `reload` console commands | No | No | Yes | Yes |
 | Delete worlds, restore/delete/schedule snapshots, import/toggle packs, edit recovery & monitoring, stage tunnel/restart settings, view audit log | No | No | Yes | Yes |
@@ -327,9 +330,9 @@ Sign in with an empty username and `PANEL_TOKEN` for the `owner` session, or cre
 
 ### World snapshots, crash recovery, and audit log
 
-- **Snapshots (`data/snapshots/`):** Create `.mcworld` archives while Bedrock is stopped or online. Online snapshots issue `save hold`, poll `save query`, copy the exact byte lengths reported by BDS plus validated root sidecar files (`world_resource_packs.json`, `world_behavior_packs.json`, pack history, `levelname.txt`, and world icon), and always issue `save resume` in a `finally` path (including graceful shutdown). Restoring requires Bedrock to be stopped and automatically creates a `before-restore` snapshot first. Scheduled snapshots are opt-in (disabled by default).
+- **Snapshots (`data/snapshots/`):** Create `.mcworld` archives while Bedrock is stopped; online capture is limited to the configured active world with matching process/state PID. Stop Bedrock before capturing any other world, because the panel cannot independently identify the loaded world. Online snapshots issue `save hold`, poll `save query`, copy the byte lengths reported by BDS plus validated root sidecars, and attempt `save resume` in a `finally` path (delivery cannot be guaranteed after a process or host failure). Restoring requires Bedrock stopped and creates a `before-restore` snapshot first when the world exists. Scheduled snapshots are opt-in. Archives are subject to retention, not a substitute for independent restore-tested backups.
 - **Crash recovery & monitoring (`data/recovery.json`, `data/monitoring.json`):** Configure bounded restart attempts and backoff after unexpected `bedrock_server` exits, optional resume-after-panel-restart, and configurable disk/CPU/RAM alert thresholds. Live 5-second CPU/RAM process metrics stay in memory and broadcast over WebSocket without rewriting `data/state.json`.
-- **RakNet UDP probe & redacted diagnostics:** Test real Bedrock `Unconnected Ping` / `Unconnected Pong` responses locally (`127.0.0.1:19132`) or against the detected public tunnel endpoint, and download a redacted JSON diagnostic bundle containing zero `.env` secrets, tokens, XUIDs, seeds, tunnel endpoints, or console history.
+- **RakNet UDP probe & redacted diagnostics:** Test real Bedrock `Unconnected Ping` / `Unconnected Pong` responses locally (`127.0.0.1:19132`) or against the detected public tunnel endpoint, and download a selected-field JSON diagnostic bundle that omits console history and identified secrets, XUIDs, seeds and tunnel endpoints. Metrics and timestamps remain sensitive; review it before sharing.
 - **Audit trail (`data/audit.json`):** Records up to 1,000 recent attributed events (`actor`, `role`, `action`, `detail`) across authentication, server lifecycle, world/pack/snapshot mutations, tunnel/chatbot setup, and console commands.
 
 ## Pixel Studio
@@ -338,7 +341,7 @@ The **Pixel Studio** tab provides a browser-local `16×16`, `32×32`, and `64×6
 
 ## Persistent Data and Security
 
-Mount `DATA_DIR` and, if needed, `BEDROCK_SERVER_DIR` as persistent volumes for your hosting environment. A forced container stop can still interrupt an in-progress save; allow graceful shutdown to finish.
+Keep `DATA_DIR` and, if needed, `BEDROCK_SERVER_DIR` on persistent storage appropriate to the host. A forced host or container stop can interrupt an in-progress save; allow graceful shutdown to finish and maintain independent backups.
 
 | Path | Purpose and lifetime |
 | --- | --- |

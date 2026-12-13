@@ -212,7 +212,8 @@ export interface PersistentPanelState {
   verification: {
     eula: 'unverified' | 'prompt_accepted' | 'no_prompt_observed';
     operatorPersistence: 'unverified';
-    onlineMode: false;
+    /** Runtime authentication mode is not independently verified. */
+    onlineMode: boolean | null;
   };
 }
 

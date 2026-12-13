@@ -107,7 +107,7 @@ const audit = new AuditLog(dataDirectory);
 await audit.initialize();
 const scheduler = new BedrockRestartScheduler(state, bedrockConsole, pipeline);
 const metricsSampler = new BedrockMetricsSampler(state);
-const snapshots = new BedrockSnapshotManager(dataDirectory, worldManager, bedrockConsole, state);
+const snapshots = new BedrockSnapshotManager(dataDirectory, worldManager, bedrockConsole, state, () => pipeline.isRunning || pipeline.isShuttingDown);
 await snapshots.initialize();
 const recovery = new BedrockRecoveryManager(dataDirectory, state, bedrockConsole, pipeline);
 await recovery.initialize();
@@ -224,7 +224,11 @@ const errorHandler: ErrorRequestHandler = (error, request, response, next) => {
 app.use(errorHandler);
 
 const httpServer = createServer(app);
-const consoleGateway = attachConsoleWebSocket(httpServer, auth, bedrockConsole, state, audit, app.get('trust proxy fn') as ProxyTrustFunction);
+const consoleGateway = attachConsoleWebSocket(
+  httpServer, auth, bedrockConsole, state,
+  () => pipeline.isRunning || pipeline.isShuttingDown || worldManager.isBusy,
+  audit, app.get('trust proxy fn') as ProxyTrustFunction,
+);
 
 bedrockConsole.on('players', (playersOnline: number) => {
   if (state.getSnapshot().server.playersOnline === playersOnline) return;
@@ -286,6 +290,10 @@ const shutdown = async (signal: NodeJS.Signals) => {
     if (!httpServer.listening) return resolve();
     httpServer.close(() => resolve());
   });
+  // Block new lifecycle work and signal a pending restart before waiting for
+  // the scheduler, while letting in-flight snapshots attempt save resume
+  // before the final child-process shutdown.
+  pipeline.beginShutdown();
   await Promise.all([
     chatbot.shutdown().catch(() => undefined),
     consoleGateway.close().catch((error) => console.error(`[server] WebSocket close: ${(error as Error).message}`)),

@@ -47,3 +47,24 @@ test('BedrockConsole emits connected player counts from live lifecycle logs', as
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
 });
+
+test('roster does not invent last-seen player events at panel startup or process exit', async (context) => {
+  const { PlayerRoster } = await import('../src/bedrock/playerRoster.ts');
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'ncraft-roster-observed-'));
+  const original = '2024-01-02T03:04:05.000Z';
+  await writeFile(path.join(directory, 'players.json'), JSON.stringify({ schemaVersion: 1, players: [
+    { id: 'name:example', xuid: null, name: 'Example', online: true, firstSeenAt: original, lastSeenAt: original },
+  ] }));
+  const bedrock = new BedrockConsole(directory);
+  const roster = new PlayerRoster(directory, bedrock);
+  context.after(async () => { await roster.shutdown(); await bedrock.close(); await rm(directory, { recursive: true, force: true }); });
+  await roster.initialize();
+  assert.equal(roster.list()[0]?.online, false);
+  assert.equal(roster.list()[0]?.lastSeenAt, original);
+  bedrock.emit('player', { action: 'connected', playerKey: 'name:example', xuid: null, name: 'Example' });
+  const lastObserved = roster.list()[0]!.lastSeenAt;
+  assert.notEqual(lastObserved, original);
+  await roster.markAllOffline();
+  assert.equal(roster.list()[0]?.online, false);
+  assert.equal(roster.list()[0]?.lastSeenAt, lastObserved);
+});

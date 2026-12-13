@@ -72,7 +72,7 @@ export function DiagnosticsPanel({
     >
       <PanelHeading
         variant="diagnostics"
-        eyebrow="ÉTAT DU CONTENEUR"
+        eyebrow="ÉTAT DE L’ENVIRONNEMENT"
         title="Diagnostics"
         description="Contrôles réels du pipeline, des prérequis système et du binaire Bedrock."
       />
@@ -187,7 +187,7 @@ export function DiagnosticsPanel({
         <NetherCard
           id="preflight"
           title="Précontrôle système"
-          eyebrow="CONTENEUR DU PANNEAU"
+          eyebrow="ENVIRONNEMENT DU PANNEAU"
           description={`Bedrock · ${serverDirectory ?? 'répertoire en attente'}`}
           icon={ShieldCheck}
           accent="moss"

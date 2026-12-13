@@ -40,6 +40,7 @@ export interface WorldsPanelProps {
   activeWorld: ManagedWorld | undefined;
   startDisabled: boolean;
   worldManagerError: string;
+  resumePreflight: { id: string; name: string; version: string } | null;
   worldVersionOptions: GlideSelectOption[];
   worldImportVersion: string;
   worldImportName: string;
@@ -66,6 +67,7 @@ export interface WorldsPanelProps {
   onImportWorld: () => void;
   onChooseNewWorld: () => void;
   onChooseWorld: (world: ManagedWorld, editSettings: boolean) => void;
+  onValidateResume: (world: ManagedWorld) => void;
   onStartServer: () => void;
   onExportWorld: (world: ManagedWorld) => void;
   onStartRenameWorld: (world: ManagedWorld) => void;
@@ -97,6 +99,7 @@ export function WorldsPanel({
   activeWorld,
   startDisabled,
   worldManagerError,
+  resumePreflight,
   worldVersionOptions,
   worldImportVersion,
   worldImportName,
@@ -123,6 +126,7 @@ export function WorldsPanel({
   onImportWorld,
   onChooseNewWorld,
   onChooseWorld,
+  onValidateResume,
   onStartServer,
   onExportWorld,
   onStartRenameWorld,
@@ -150,12 +154,12 @@ export function WorldsPanel({
         variant="worlds"
         eyebrow="SAUVEGARDES BEDROCK"
         title="Gérer les mondes"
-        description="Chaque build BDS exacte garde sa propre sauvegarde. Importer, exporter, renommer ou supprimer un monde ne touche pas aux autres."
+        description="Les mondes sont associés à une version BDS ; leur chargement n’est pas vérifié. Conserve des sauvegardes indépendantes avant toute opération."
       />
       <NetherCard
         title="Gestionnaire de mondes"
         eyebrow="SAUVEGARDES BEDROCK ISOLÉES"
-        description="Chaque sauvegarde est associée à un build BDS exact. Reprendre conserve les mêmes chunks; les données d’une version ne sont jamais ouvertes avec une autre version sans choix explicite."
+        description="Les mondes enregistrés sont associés à une version BDS. Le registre et la présence des fichiers ne prouvent pas quel monde le serveur a chargé : conserve des sauvegardes indépendantes."
         icon={Database}
         accent="moss"
         className="world-manager-card"
@@ -169,6 +173,8 @@ export function WorldsPanel({
         </div>
 
         {worldManagerError && <div role="alert" className="nether-callout nether-callout--danger world-manager-message"><AlertTriangle size={16} /><span>{worldManagerError}</span></div>}
+        {resumePreflight && <div role="status" className="nether-callout nether-callout--portal world-manager-message"><ShieldCheck size={16} /><span>Vérification ponctuelle réussie pour « {resumePreflight.name} » (BDS {resumePreflight.version}) : dossier, version et configuration comparés. Aucun monde n’a été sélectionné ni chargé ; ce contrôle ne garantit pas un changement sûr après une interruption.</span></div>}
+        <p className="nether-inline-note">Le changement direct et sa reprise après interruption ne sont pas encore vérifiables. « Configurer la reprise » ouvre le déploiement existant ; il ne confirme pas le chargement du monde et peut appliquer les réglages choisis. Vérifie tes sauvegardes avant toute opération.</p>
 
         <div className="world-import-panel">
           <div className="world-import-panel__heading"><span className="world-import-icon"><FileUp size={17} /></span><div><strong>Importer un monde</strong><small>.mcworld ou archive ZIP Bedrock · aucun écrasement</small></div></div>
@@ -313,8 +319,13 @@ export function WorldsPanel({
 
                   <div className="managed-world__actions">
                     <button type="button" className="nether-btn nether-btn--primary nether-btn--tiny" onClick={() => (isCurrent ? onStartServer() : onChooseWorld(world, false))} disabled={configurationLocked || world.status !== 'ready' || !world.version || (isCurrent && startDisabled)}>
-                      <Play size={14} /> {isCurrent ? 'Démarrer ce monde' : 'Choisir & reprendre'}
+                      <Play size={14} /> {isCurrent ? 'Démarrer ce monde' : 'Configurer la reprise'}
                     </button>
+                    {!isCurrent && (
+                      <button type="button" className="nether-btn nether-btn--quiet nether-btn--tiny" onClick={() => onValidateResume(world)} disabled={configurationLocked || world.status !== 'ready' || !world.version || worldBusyId !== null}>
+                        {worldBusyId === `preflight-${world.id}` ? <Loader2 className="spin-soft" size={14} /> : <ShieldCheck size={14} />} Vérifier la reprise
+                      </button>
+                    )}
                     <button type="button" className="nether-btn nether-btn--quiet nether-btn--tiny" onClick={() => onChooseWorld(world, true)} disabled={configurationLocked || !world.version || world.status === 'missing' || world.status === 'unsafe'}>
                       <Pencil size={14} /> Modifier les options
                     </button>
