@@ -75,3 +75,6 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Compiled production smoke
+        run: node tests/productionBuild.smoke.mjs

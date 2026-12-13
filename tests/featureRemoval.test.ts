@@ -60,7 +60,7 @@ test('retired demo and Pixel Studio routes are inaccessible in isolated developm
         env: {
           PATH: process.env.PATH, HOME: fixture, NODE_ENV: mode, NCRAFT_PORT: String(port),
           DATA_DIR: path.join(fixture, 'data'), BEDROCK_SERVER_DIR: path.join(fixture, 'bedrock/server'),
-          PANEL_TOKEN: token, PANEL_TRUST_PROXY: '127.0.0.1/8,::1', TUNNEL_PROVIDER: 'portwarp',
+          PANEL_TOKEN: token, TUNNEL_PROVIDER: 'portwarp',
           PORTWARP_BIN: path.join(fixture, 'missing-portwarp'), BDS_RESTART_ENABLED: 'false', TZ: 'UTC',
         },
         stdio: ['ignore', 'pipe', 'pipe'],

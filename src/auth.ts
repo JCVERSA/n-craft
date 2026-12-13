@@ -3,6 +3,7 @@ import { mkdir, lstat, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path';
 import type { Request, RequestHandler, Response } from 'express';
 import type { ManagedWorld, PanelRole, PanelUserSummary, PersistentPanelState } from './types/backend.ts';
+import { isHttpsRequest } from './security.ts';
 
 const COOKIE_NAME = 'nebula_panel_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -379,9 +380,8 @@ export class PanelAuthService {
   }
 
   private setCookie(response: Response, request: Request, value: string): void {
-    // Production cookies are always Secure; the HTTPS middleware and proxy
-    // trust configuration make a missing TLS hop fail closed instead.
-    const secure = process.env.NODE_ENV === 'production' || request.secure;
+    // Production cookies remain Secure even when TLS ends at a reverse proxy.
+    const secure = process.env.NODE_ENV === 'production' || isHttpsRequest(request);
     response.setHeader('Set-Cookie', `${value}${secure ? '; Secure' : ''}`);
   }
 }

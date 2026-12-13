@@ -29,7 +29,7 @@ import { createServerRouter } from './src/routes/server.routes.ts';
 import { StateStore } from './src/state.ts';
 import { VersionCatalog } from './src/versionCatalog.ts';
 import { resolvePanelPort } from './src/panelPort.ts';
-import { explicitProxyPeerTrust, parseProxyTrust, requireHttpsInProduction, type ProxyTrustFunction } from './src/security.ts';
+import { isHttpsRequest, requireHttpsInProduction } from './src/security.ts';
 import { RUNTIME_SETTING_KEYS, RuntimeSettingsManager } from './src/runtimeSettings.ts';
 import { consumeManagedProvider } from './src/managedProvider.ts';
 
@@ -135,17 +135,12 @@ void chatbot.syncState(state.getSnapshot()).catch(() => undefined);
 
 const app = express();
 app.disable('x-powered-by');
-const configuredProxyTrust = parseProxyTrust();
-if (typeof configuredProxyTrust === 'number' && configuredProxyTrust > 0) {
-  console.warn('[security] PANEL_TRUST_PROXY en nombre de hops est ignoré : indique les IP/CIDR des proxies de confiance.');
-}
-app.set('trust proxy', explicitProxyPeerTrust(configuredProxyTrust));
 app.use((request, response, next) => {
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader('Referrer-Policy', 'same-origin');
   response.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  if (request.secure) response.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  if (isHttpsRequest(request)) response.setHeader('Strict-Transport-Security', 'max-age=31536000');
   if (request.path.startsWith('/api/')) response.setHeader('Cache-Control', 'no-store');
   next();
 });
@@ -156,7 +151,7 @@ app.get('/api/health', (_request, response) => {
   response.json({ ok: true, panelTokenConfigured: auth.configured });
 });
 // Keep the non-sensitive health probe available to the container supervisor;
-// all interactive UI and authentication routes require a trusted HTTPS hop in production.
+// interactive UI and authentication routes require an HTTPS scheme in production.
 app.use(requireHttpsInProduction);
 app.use('/api/auth', createAuthRouter(auth, audit));
 app.use('/api/server', createServerRouter({
@@ -236,7 +231,7 @@ const httpServer = createServer(app);
 const consoleGateway = attachConsoleWebSocket(
   httpServer, auth, bedrockConsole, state,
   () => pipeline.isRunning || pipeline.isShuttingDown || worldManager.isBusy,
-  audit, app.get('trust proxy fn') as ProxyTrustFunction,
+  audit,
 );
 
 bedrockConsole.on('players', (playersOnline: number) => {

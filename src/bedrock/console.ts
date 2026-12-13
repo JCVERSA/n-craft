@@ -17,7 +17,7 @@ import {
 } from '../auth.ts';
 import type { StateStore } from '../state.ts';
 import type { ConsoleLog, LogLevel } from '../types/backend.ts';
-import { isHttpsRequest, isSameOriginRequest, type ProxyTrustFunction } from '../security.ts';
+import { isHttpsRequest, isSameOriginRequest } from '../security.ts';
 import { parsePlayerLifecycleDetails } from './playerTracker.ts';
 
 const MAX_RECENT_LINES = 500;
@@ -606,7 +606,6 @@ export function attachConsoleWebSocket(
   /** External commands must not bypass an active lifecycle or world reservation. */
   isOperationBusy: () => boolean,
   audit?: Pick<AuditLog, 'record'>,
-  trustProxy?: ProxyTrustFunction,
 ): { close: () => Promise<void> } {
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
 
@@ -627,11 +626,11 @@ export function attachConsoleWebSocket(
     // WebSocket upgrades do not pass through Express middleware. Re-check HTTPS,
     // the HttpOnly session cookie, and Origin before accepting the upgrade.
     const requestLike = request as unknown as import('express').Request;
-    if (process.env.NODE_ENV === 'production' && !isHttpsRequest(requestLike, trustProxy)) {
+    if (process.env.NODE_ENV === 'production' && !isHttpsRequest(requestLike)) {
       return sendUpgradeError(socket, 403, 'HTTPS required');
     }
     if (!auth.getPrincipal(requestLike)) return sendUpgradeError(socket, 401, 'Authentication required');
-    if (!isSameOriginRequest(requestLike, trustProxy)) return sendUpgradeError(socket, 403, 'Invalid origin');
+    if (!isSameOriginRequest(requestLike)) return sendUpgradeError(socket, 403, 'Invalid origin');
 
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
       webSocketServer.emit('connection', webSocket, request);

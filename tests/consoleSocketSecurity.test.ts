@@ -112,7 +112,7 @@ test('console WebSocket enforces production HTTPS, viewer redaction, admin-only 
     });
     assert.equal(statusCode, 403);
     assert.equal(await rejectedStatus({ cookie: adminCookie, origin: 'https://spoofed.invalid', 'x-forwarded-host': 'spoofed.invalid', 'x-forwarded-proto': 'https' }), 403,
-      'untrusted clients cannot forge forwarded HTTPS headers');
+      'a forwarded Host cannot bypass the WebSocket origin check');
   } finally {
     process.env.NODE_ENV = previousEnv;
   }

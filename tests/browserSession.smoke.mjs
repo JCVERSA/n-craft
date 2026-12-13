@@ -41,7 +41,7 @@ try {
   let logs = '';
   server = spawn(process.execPath, ['--import', 'tsx', path.join(root, 'server.ts')], {
     cwd: directory, env: { PATH: process.env.PATH, HOME: directory, NODE_ENV: 'development', NCRAFT_PORT: String(port), DATA_DIR: data,
-      BEDROCK_SERVER_DIR: bedrock, PANEL_TOKEN: TOKEN, PANEL_TRUST_PROXY: '0', TUNNEL_PROVIDER: 'portwarp', PORTWARP_BIN: path.join(directory, 'not-installed'),
+      BEDROCK_SERVER_DIR: bedrock, PANEL_TOKEN: TOKEN, TUNNEL_PROVIDER: 'portwarp', PORTWARP_BIN: path.join(directory, 'not-installed'),
       BDS_RESTART_ENABLED: 'false', TZ: 'UTC' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', (chunk) => { logs += chunk; }); server.stderr.on('data', (chunk) => { logs += chunk; });

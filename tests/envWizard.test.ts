@@ -224,6 +224,36 @@ test('every supported variable is reachable through the "all variables" screen',
   }
 });
 
+test('legacy proxy values are preserved but omitted from the catalog and default imports', async (t) => {
+  const root = await createFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const envPath = path.join(root, '.env');
+  const examplePath = path.join(root, '.env.example');
+  const original = `# keep old values\nPANEL_TOKEN=${fakeToken}\nPANEL_ORIGIN='https://panel.example.test'\nPANEL_TRUST_PROXY=invalid-old-value\nCUSTOM_FLAG=kept\n`;
+  await writeFile(envPath, original, { mode: 0o600 });
+  const snapshot = await service.inspect(envPath);
+  assert.equal(snapshot.values.get('PANEL_ORIGIN'), 'https://panel.example.test');
+  assert.equal(snapshot.values.get('PANEL_TRUST_PROXY'), 'invalid-old-value');
+  assert.equal(snapshot.known.some((item) => item.entry.key === 'PANEL_ORIGIN' || item.entry.key === 'PANEL_TRUST_PROXY'), false);
+  assert.equal(snapshot.unknown.some((item) => item.key === 'PANEL_ORIGIN' || item.key === 'PANEL_TRUST_PROXY'), false);
+  const report = await service.validateConfiguration({ envPath, examplePath });
+  assert.equal(report.ok, true);
+  assert.equal(report.results.some((item) => item.key === 'PANEL_ORIGIN' || item.key === 'PANEL_TRUST_PROXY'), false);
+  const { wizard, output } = scriptedWizard(root, ['9', 'b', '15']);
+  await wizard.run();
+  assert.doesNotMatch(output(), /PANEL_ORIGIN|PANEL_TRUST_PROXY/);
+  assert.equal(await readFile(envPath, 'utf8'), original);
+
+  // Old templates must not reintroduce retired defaults either.
+  await writeFile(examplePath, `${await readFile(examplePath, 'utf8')}\nPANEL_ORIGIN=https://old.example.test\nPANEL_TRUST_PROXY=1\n`);
+  const freshPath = path.join(root, 'fresh.env');
+  await writeFile(freshPath, `PANEL_TOKEN=${fakeToken}\n`, { mode: 0o600 });
+  const imported = await service.importMissingDefaults({ envPath: freshPath, examplePath });
+  assert.equal(imported.added.includes('PANEL_ORIGIN'), false);
+  assert.equal(imported.added.includes('PANEL_TRUST_PROXY'), false);
+  assert.doesNotMatch(await readFile(freshPath, 'utf8'), /PANEL_ORIGIN|PANEL_TRUST_PROXY/);
+});
+
 // ---------------------------------------------------------------------------
 // 3. Variable browser states, masking, and status
 // ---------------------------------------------------------------------------
@@ -232,10 +262,10 @@ test('missing and configured values get distinct statuses', async (t) => {
   const root = await createFixture();
   t.after(() => rm(root, { recursive: true, force: true }));
   const token = VARIABLE_BY_KEY.get('PANEL_TOKEN')!;
-  const origin = VARIABLE_BY_KEY.get('PANEL_ORIGIN')!;
+  const optional = VARIABLE_BY_KEY.get('GEMINI_API_KEY')!;
 
   assert.equal(statusOf(token, fakeToken, null).code, 'CONFIGURED');
-  assert.equal(statusOf(origin, undefined, null).code, 'OPTIONAL');
+  assert.equal(statusOf(optional, undefined, null).code, 'OPTIONAL');
   assert.equal(statusOf(token, undefined, null).code, 'MISSING');
   assert.equal(statusOf(token, 'short', { level: 'error' }).code, 'INVALID');
 });
@@ -367,10 +397,10 @@ test('deleting a variable requires confirmation and keeps it when declined', asy
   const root = await createFixture();
   t.after(() => rm(root, { recursive: true, force: true }));
   // Action list for a configured key with a default: [edit, reset, delete, back].
-  const harness = scriptedWizard(root, ['2', '3', '3', 'n', '15']);
-  await writeFile(path.join(root, '.env'), `PANEL_TOKEN=${fakeToken}\nPANEL_TRUST_PROXY=1\n`, { mode: 0o600 });
+  const harness = scriptedWizard(root, ['6', '2', '3', 'n', '15']);
+  await writeFile(path.join(root, '.env'), `PANEL_TOKEN=${fakeToken}\nPORT=1500\n`, { mode: 0o600 });
   await harness.wizard.run();
-  assert.match(await readFile(path.join(root, '.env'), 'utf8'), /^PANEL_TRUST_PROXY=1$/m);
+  assert.match(await readFile(path.join(root, '.env'), 'utf8'), /^PORT=1500$/m);
   assert.ok(harness.output().includes('Suppression annulée'));
 });
 
@@ -604,21 +634,8 @@ test('validation rules match the values the server actually accepts', () => {
   assert.equal(validateValue('CHATBOT_DAILY_LIMIT', '0'), null);
   assert.equal(validateValue('CHATBOT_DAILY_LIMIT', '1000000')?.level, 'error');
 
-  assert.equal(validateValue('PANEL_ORIGIN', 'https://panel.example.test'), null);
-  assert.equal(validateValue('PANEL_ORIGIN', 'panel.example.test')?.level, 'error');
-  assert.equal(validateValue('PANEL_ORIGIN', 'https://panel.example.test/path')?.level, 'error');
-  assert.equal(validateValue('PANEL_ORIGIN', 'http://panel.example.test')?.level, 'warning');
-
-  assert.equal(validateValue('PANEL_TRUST_PROXY', '0'), null);
-  assert.equal(validateValue('PANEL_TRUST_PROXY', '1')?.level, 'warning');
-  assert.equal(validateValue('PANEL_TRUST_PROXY', '0.0.0.0/0')?.level, 'error');
-  assert.equal(validateValue('PANEL_TRUST_PROXY', '::/0')?.level, 'error');
-  assert.equal(validateValue('PANEL_TRUST_PROXY', '::ffff:0:0/96')?.level, 'error');
-  assert.equal(validateValue('PANEL_TRUST_PROXY', 'loopback')?.level, 'error');
-  assert.equal(validateValue('PANEL_TRUST_PROXY', '999.999.1.1')?.level, 'error');
-  assert.equal(validateValue('PANEL_TRUST_PROXY', '10.0.0.1,10.0.0.2'), null);
-  assert.equal(validateValue('PANEL_TRUST_PROXY', 'true')?.level, 'error');
-  assert.equal(validateValue('PANEL_TRUST_PROXY', '*')?.level, 'error');
+  assert.equal(VARIABLE_BY_KEY.has('PANEL_ORIGIN'), false);
+  assert.equal(VARIABLE_BY_KEY.has('PANEL_TRUST_PROXY'), false);
 
   assert.equal(validateValue('TUNNEL_PROVIDER', 'portwarp'), null);
   assert.equal(validateValue('TUNNEL_PROVIDER', 'gopher')?.level, 'error');

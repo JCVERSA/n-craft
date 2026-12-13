@@ -43,7 +43,7 @@ test('isolated startup applies staged settings, honors host overrides and detect
   const headers = { 'x-forwarded-proto': 'https', origin: `https://127.0.0.1:${port}` };
   const commonEnv: NodeJS.ProcessEnv = {
     PATH: process.env.PATH, HOME: fixture, NODE_ENV: 'production', NCRAFT_PORT: String(port),
-    PANEL_TRUST_PROXY: '127.0.0.1/8,::1', DATA_DIR: path.join(fixture, 'data'), BEDROCK_SERVER_DIR: path.join(fixture, 'bedrock/server'),
+    DATA_DIR: path.join(fixture, 'data'), BEDROCK_SERVER_DIR: path.join(fixture, 'bedrock/server'),
     PORTWARP_BIN: path.join(fixture, 'missing-portwarp'), PLAYIT_BIN: path.join(fixture, 'missing-playit'), PLAYIT_CLI_BIN: path.join(fixture, 'missing-playit-cli'),
     NODE: process.execPath, SERVER: path.join(root, 'server.ts'),
   };

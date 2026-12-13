@@ -24,6 +24,8 @@ import { EnvDocument, atomicWriteEnv, saveDocument } from './env-doc.mjs';
 
 export const DEFAULT_TOKEN_PLACEHOLDER = 'replace-with-a-long-random-token';
 export const MIN_TOKEN_LENGTH = 32;
+// Keep old values in existing files, but do not offer or import them as settings.
+const LEGACY_PROXY_KEYS = new Set(['PANEL_ORIGIN', 'PANEL_TRUST_PROXY']);
 
 /** Locate `.env` for the current checkout. */
 export function resolvePaths(appDirectory) {
@@ -96,7 +98,7 @@ export async function inspect(envPath) {
     };
   });
   const unknown = [...values.entries()]
-    .filter(([key]) => !VARIABLE_BY_KEY.has(key))
+    .filter(([key]) => !VARIABLE_BY_KEY.has(key) && !LEGACY_PROXY_KEYS.has(key))
     .map(([key, value]) => ({ key, value, secret: isSecretKey(key) }));
   return { document, values, known, unknown, duplicates: document.duplicates() };
 }
@@ -155,7 +157,7 @@ export async function importMissingDefaults({ envPath, examplePath }) {
   const document = await loadDocument(envPath);
   const added = [];
   for (const [key, value] of documented) {
-    if (document.has(key)) continue;
+    if (document.has(key) || LEGACY_PROXY_KEYS.has(key)) continue;
     if (value === '' || value === DEFAULT_TOKEN_PLACEHOLDER) continue; // never import blanks/placeholders
     if (refusalFor(key)) continue;
     document.set(key, value);
@@ -238,10 +240,10 @@ export async function validateConfiguration({ envPath, examplePath }) {
   }
 
   for (const duplicate of document.duplicates()) {
-    push(duplicate.key, 'WARNING', `défini plusieurs fois (lignes ${duplicate.positions.join(', ')}).`);
+    if (!LEGACY_PROXY_KEYS.has(duplicate.key)) push(duplicate.key, 'WARNING', `défini plusieurs fois (lignes ${duplicate.positions.join(', ')}).`);
   }
   for (const [key] of values) {
-    if (!knownKeys.has(key)) push(key, 'VALID', 'clé personnalisée conservée.');
+    if (!knownKeys.has(key) && !LEGACY_PROXY_KEYS.has(key)) push(key, 'VALID', 'clé personnalisée conservée.');
   }
 
   const counts = {

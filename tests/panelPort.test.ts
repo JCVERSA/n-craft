@@ -644,7 +644,7 @@ test('unrelated invalid configuration is diagnosed without a retry or a write', 
   const root = await createManageFixture();
   const ttyd = await listenHttp401(8080);
   t.after(async () => { await closeServer(ttyd); await rm(root, { recursive: true, force: true }); });
-  for (const setting of ['PANEL_TRUST_PROXY=true', 'TUNNEL_PROVIDER=unknown', 'BDS_RESTART_TIME=28:00', 'GEMINI_API_KEY="bad key"']) {
+  for (const setting of ['TUNNEL_PROVIDER=unknown', 'BDS_RESTART_TIME=28:00', 'GEMINI_API_KEY="bad key"']) {
     const original = `PANEL_TOKEN=${testToken}\n${setting}\nPORT=8080\n`;
     await writeFile(path.join(root, '.env'), original);
     const result = await runManage(root, ['start'], { PORT: '8080' });
@@ -657,6 +657,18 @@ test('unrelated invalid configuration is diagnosed without a retry or a write', 
   assert.deepEqual(await backups(root), []);
   assert.deepEqual(await starts(root), []);
   assert.equal(await httpCode(8080), 401);
+});
+
+test('retired proxy settings do not block managed startup or rewrite the existing file', async (t) => {
+  const root = await createManageFixture();
+  const env = { NCRAFT_PORT: String(await getFreePort()) };
+  t.after(async () => { await runManage(root, ['stop'], env); await rm(root, { recursive: true, force: true }); });
+  const original = `PANEL_TOKEN=${testToken}\nPANEL_ORIGIN=not-an-origin\nPANEL_TRUST_PROXY=invalid-old-value\n`;
+  await writeFile(path.join(root, '.env'), original, { mode: 0o600 });
+  const result = await runManage(root, ['start'], env);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(await waitForHttp(Number(env.NCRAFT_PORT)), 200);
+  assert.equal(await readFile(path.join(root, '.env'), 'utf8'), original);
 });
 
 test('application failures are not retried without a confirmed legacy conflict', async (t) => {

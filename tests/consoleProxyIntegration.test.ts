@@ -9,7 +9,7 @@ import { PanelAuthService } from '../src/auth.ts';
 import { attachConsoleWebSocket, type BedrockConsole } from '../src/bedrock/console.ts';
 import { StateStore } from '../src/state.ts';
 
-test('production WebSocket accepts forwarded HTTPS only from its configured peer', async (context) => {
+test('production WebSocket preserves an explicit legacy origin when Host is rewritten', async (context) => {
   const previousEnv = process.env.NODE_ENV;
   const previousOrigin = process.env.PANEL_ORIGIN;
   process.env.NODE_ENV = 'production';
@@ -24,8 +24,7 @@ test('production WebSocket accepts forwarded HTTPS only from its configured peer
     { headers: {} } as Request);
   class Stub extends EventEmitter { getRecentLines() { return []; } }
   const server = createServer();
-  const gateway = attachConsoleWebSocket(server, auth, new Stub() as unknown as BedrockConsole, new StateStore(os.tmpdir()), () => false, undefined,
-    (address, hop) => address === '127.0.0.1' && hop === 0);
+  const gateway = attachConsoleWebSocket(server, auth, new Stub() as unknown as BedrockConsole, new StateStore(os.tmpdir()), () => false);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   context.after(async () => {
     await gateway.close();
@@ -33,7 +32,7 @@ test('production WebSocket accepts forwarded HTTPS only from its configured peer
   });
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   const url = `ws://127.0.0.1:${address.port}/api/server/console`;
-  const headers = { cookie, origin: 'https://panel.example.test', 'x-forwarded-host': 'panel.example.test', 'x-forwarded-proto': 'https' };
+  const headers = { cookie, host: 'internal.example', origin: 'https://panel.example.test', 'x-forwarded-host': 'attacker.example', 'x-forwarded-proto': 'https' };
   const socket = new WebSocket(url, { headers });
   const snapshot = once(socket, 'message');
   await once(socket, 'open');

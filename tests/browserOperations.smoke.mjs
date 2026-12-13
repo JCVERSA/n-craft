@@ -83,7 +83,7 @@ int main(void) {
   const origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, ['--import', 'tsx', path.join(root, 'server.ts')], {
     cwd: directory, env: { PATH: process.env.PATH, HOME: directory, NODE_ENV: 'development', NCRAFT_PORT: String(port), DATA_DIR: data,
-      BEDROCK_SERVER_DIR: bedrock, PANEL_TOKEN: token, PANEL_TRUST_PROXY: '0', TUNNEL_PROVIDER: 'portwarp', PORTWARP_BIN: path.join(directory, 'absent'),
+      BEDROCK_SERVER_DIR: bedrock, PANEL_TOKEN: token, TUNNEL_PROVIDER: 'portwarp', PORTWARP_BIN: path.join(directory, 'absent'),
       BDS_RESTART_ENABLED: 'false', BDS_START_TIMEOUT_MS: '1800', BDS_STOP_TIMEOUT_MS: '10000', TZ: 'UTC' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
